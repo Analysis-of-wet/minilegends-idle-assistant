@@ -86,6 +86,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
     "auto_stage": True,      # 自动推图 / 阵亡后回退
     "defeat_back_after": 3,  # 连续阵亡几次后回退一图
+    "push_stall_minutes": 8,      # 卡在同一关多久没有任何进展就退回
     "push_retry_minutes": 10,      # 回退挂机后多久再试推图
     "push_retry_power_gain": 0.03, # 战力涨这么多就提前再试（3%）
     "lock_stage": 0,         # >0 时锁定刷这一关
@@ -441,6 +442,8 @@ class Automation:
         self._boss_pending = False
         self._boss_caption = ""
         self._boss_idle_since = 0.0
+        # 启动即生效：如果一上来就卡在瓶颈关（从没通过关），也要能判断
+        self.last_clear_at = time.time()
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -605,6 +608,7 @@ class Automation:
 
         if self.prev_clears is not None and clears > self.prev_clears:
             self.clears += clears - self.prev_clears
+            self.last_clear_at = now
             log_line(f"关卡完成（本次会话 {self.clears} 次）")
         if self.prev_defeats is not None and defeats > self.prev_defeats:
             self.defeats += defeats - self.prev_defeats
@@ -680,6 +684,19 @@ class Automation:
             target = safe
         else:
             target = frontier
+
+        # 打不动同样算卡住：只认「阵亡 3 次」的话，遇到「打不死怪、怪也打不死你」
+        # 的关卡会永久停在原地（满血、零收益）。
+        if running and active == target == frontier and self.last_clear_at:
+            stall = float(rules.get("push_stall_minutes", 8)) * 60.0
+            if now - self.last_clear_at > stall:
+                minutes = int(stall // 60)
+                log_line(f"关卡 {target} 打了 {minutes} 分钟没有进展 -> 退回 {safe} 挂机")
+                self.last_clear_at = now
+                self.next_push_at = now + float(rules.get("push_retry_minutes", 10)) * 60.0
+                bridge.call("auto", auto_advance=False, auto_repeat=True)
+                bridge.call("start_stage", stage=safe)
+                return
 
         # Already fighting the target stage -> leave it alone.
         if running and active == target:
