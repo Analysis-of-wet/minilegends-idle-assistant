@@ -154,5 +154,8 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 
 ## 许可
 
-代码 [MIT](LICENSE)。游戏本体、游戏内资源、Steam 相关内容归 Reysher Games 与 Valve 所有，
+源码采用 [PolyForm Strict License 1.0.0](LICENSE)：**允许免费、非商业使用，但不允许修改、
+制作衍生作品或再分发**。这是「源码可见、限制使用」的项目，不属于 OSI 定义的开源软件。
+
+游戏本体、游戏内资源、Steam 相关内容归 Reysher Games 与 Valve 所有，
 本项目不包含也不分发任何游戏资源。
