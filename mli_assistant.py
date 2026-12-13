@@ -1767,6 +1767,68 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stash(args: argparse.Namespace) -> int:
+    """Move bag materials into the storage tabs.
+
+    deposit_item() returns false when storage is full and leaves the item
+    untouched, so a failed call is harmless.  The bag re-indexes after every
+    move, so the loop re-reads it instead of trusting a stale slot list.
+    """
+    rules = load_rules()
+    bridge = open_bridge(rules)
+    try:
+        status = bridge.call("status")
+        if not status.get("ok"):
+            print("bridge:", status.get("error"))
+            return 1
+        free = int(status.get("storage_cap", 0)) - int(status.get("storage_used", 0))
+        mats = [x for x in bridge.call("bag").get("items", [])
+                if (x.get("kind") or "") == "material"]
+        if not mats:
+            print("背包里没有材料。")
+            return 0
+
+        print(f"背包材料 {len(mats)} 件，仓库剩余 {free} 格")
+        if args.dry_run:
+            for x in mats:
+                print(f"  格 {x['slot']:2d}  {x.get('name_cn') or x.get('name')}")
+            if free < len(mats):
+                print(f"\n仓库只够放 {free} 件，还差 {len(mats) - free} 格。")
+            return 0
+
+        moved, skipped = 0, 0
+        while moved < free:
+            items = [x for x in bridge.call("bag").get("items", [])
+                     if (x.get("kind") or "") == "material"]
+            if not items:
+                break
+            item = items[0]
+            label = item.get("name_cn") or item.get("name") or item.get("id")
+            try:
+                res = bridge.call("call", method="deposit_item",
+                                  args=[item["slot"], int(args.page)])
+            except BridgeError as exc:
+                print(f"  中断：{exc}")
+                break
+            if res.get("result") is not True:
+                skipped += 1
+                print(f"  放不进去：{label}（{res.get('error') or '仓库没有空间'}）")
+                break
+            moved += 1
+            print(f"  存入 {label}")
+            time.sleep(0.8)
+
+        print()
+        print(f"共存入 {moved} 件。")
+        if skipped or moved < len(mats):
+            rest = len(mats) - moved
+            print(f"还有 {rest} 件留在背包：仓库空间不够（剩余 {free - moved} 格）。")
+            print("仓库里的装备需要先清理，或者在游戏里扩充仓库页，然后重跑这条命令。")
+        return 0
+    finally:
+        bridge.close()
+
+
 def cmd_trade(args: argparse.Namespace) -> int:
     """Show, per bag item, whether the game considers it tradeable.
 
@@ -1897,6 +1959,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("clean-crash", help="清理游戏待显示的崩溃报告").set_defaults(func=cmd_clean_crash)
     sub.add_parser("trade", help="每件物品能否交易（游戏自己的判定）").set_defaults(func=cmd_trade)
+    p_stash = sub.add_parser("stash", help="把背包里的材料存进仓库")
+    p_stash.add_argument("--page", type=int, default=0, help="目标仓库页（默认 0）")
+    p_stash.add_argument("--dry-run", action="store_true", help="只列出来，不搬")
+    p_stash.set_defaults(func=cmd_stash)
     sub.add_parser("doctor", help="环境自检：新机器先跑这个").set_defaults(func=cmd_doctor)
     return parser
 

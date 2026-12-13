@@ -33,6 +33,7 @@
 **工程**
 
 - 单实例互斥：第二个会驱动游戏的实例直接退出，避免两个实例互相打断
+- `stash`：把背包材料搬进仓库（仓库满时逐件返回，不会丢东西）
 - `doctor` 环境自检：游戏目录、资源包状态、游戏版本、bridge 接口可用性一次看全
 - GitHub Actions：打 tag 自动构建并附到 Release
 - 游戏目录自动探测（注册表 + `libraryfolders.vdf`），支持 `--game-dir` 与 `MLI_GAME_DIR`
