@@ -1,0 +1,14 @@
+# 统一换行，避免 Windows/Linux 来回 checkout 产生整文件 diff
+* text=auto eol=lf
+
+# Windows 脚本和批处理必须是 CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制
+*.exe binary
+*.dll binary
+*.zip binary
+*.png binary
+*.ico binary
