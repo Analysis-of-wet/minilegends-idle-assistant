@@ -629,6 +629,7 @@ class Automation:
         clears = int(st.get("clears", 0))
         defeats = int(st.get("defeats", 0))
         power = float(st.get("power", 0.0))
+        now = time.time()
 
         if self.prev_clears is not None and clears > self.prev_clears:
             self.clears += clears - self.prev_clears
@@ -646,7 +647,6 @@ class Automation:
 
         safe = max(1, cleared)            # the stage we farm
         frontier = cleared + 1             # the stage we push to
-        now = time.time()
 
         # ---- 首领巡回优先（有可打的巡回就先打巡回）
         br = bridge.call("boss_route")
