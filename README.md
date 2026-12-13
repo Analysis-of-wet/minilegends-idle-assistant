@@ -58,6 +58,7 @@ MLIAssistant.exe bag            背包清单（中文名 + 部位 + 稀有度）
 MLIAssistant.exe gear           装备战力对比
 MLIAssistant.exe trade          每件物品能否交易，以及判定依据
 MLIAssistant.exe stash          把背包里的材料存进仓库（--dry-run 先看）
+MLIAssistant.exe storage-clean  腾仓库：取出低稀有度装备并分解（需在城镇）
 MLIAssistant.exe salvage        立即分解一批（--dry-run 只看不动手）
 MLIAssistant.exe stage          关卡信息 / --set N 切关 / --lock N 锁定
 MLIAssistant.exe rules          查看规则 / --set key=value 修改

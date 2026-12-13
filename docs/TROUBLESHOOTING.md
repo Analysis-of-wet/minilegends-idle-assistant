@@ -83,6 +83,13 @@ MLIAssistant.exe uninstall
 如果连 uninstall 都失败，手动把游戏目录里的 `MiniLegendsIdle.pck.bak` 复制成
 `MiniLegendsIdle.pck`。再不行用 Steam 的「验证游戏文件完整性」——它会把 pck 恢复成官方版。
 
+## 仓库搬东西会丢物品
+
+`withdraw_item()` 只有在**城镇**里才把物品放进背包。在关卡里调用，物品会从仓库
+移出但不落地，等于直接消失。所有需要搬仓库的操作，先回城（助手会自己调 `home`）。
+
+如果拿不准，先跑 `storage-clean --dry-run` 看清单，确认无误再实际执行。
+
 ## 角色一直重开、永远打不完
 
 先确认没有多开：

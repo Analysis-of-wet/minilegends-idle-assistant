@@ -1767,6 +1767,96 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_storage_clean(args: argparse.Namespace) -> int:
+    """腾仓库：把低稀有度装备取出来分解。
+
+    关键点：withdraw_item() 只有在城镇里才把物品放进背包，在关卡里调用会
+    直接把物品从仓库移除且不落地（实测丢过一件）。所以这里每条都验证
+    「取出来的物品确实出现在背包里」，没有就立刻停手。
+    """
+    rules = load_rules()
+    bridge = open_bridge(rules)
+    paused_here = False
+    try:
+        cap_rank = RARITY_ORDER.get(args.rarity, 0)
+
+        def candidates() -> list[tuple[int, str, str, str]]:
+            props = bridge.call("props").get("props", {})
+            store = props.get("storage", [])
+            inst = props.get("item_instances", {})
+            out: list[tuple[int, str, str, str]] = []
+            for i, iid in enumerate(store):
+                d = inst.get(iid, {})
+                if d.get("slot") in ("", "material"):
+                    continue
+                if int(RARITY_ORDER.get(d.get("rarity"), 9)) > cap_rank:
+                    continue
+                if d.get("dismantle_locked"):
+                    continue
+                out.append((i, iid, str(d.get("name", iid)), str(d.get("rarity", ""))))
+            return out
+
+        if args.dry_run:
+            found = candidates()
+            print(f"仓库里有 {len(found)} 件 {args.rarity} 及以下的装备可以清")
+            for _, _, name, rarity in found[:args.need]:
+                print(f"  {name}（{rarity}）")
+            print(f"\n本次目标：腾 {args.need} 格")
+            return 0
+
+        # 暂停自动化并回城，避免挂着关卡往下操作
+        try:
+            if not bridge.call("control", paused=True).get("paused"):
+                pass
+            paused_here = True
+        except BridgeError:
+            pass
+        bridge.call("home")
+        time.sleep(3.0)
+
+        freed = 0
+        while freed < args.need:
+            found = candidates()
+            if not found:
+                print("仓库里没有符合条件的装备了。")
+                break
+            idx, iid, name, rarity = found[0]
+            res = bridge.call("call", method="withdraw_item", args=[idx])
+            if res.get("result") is not True:
+                print(f"  取不出来：{name}（{res.get('error') or '被拒绝'}）")
+                break
+            time.sleep(args.delay)
+
+            props = bridge.call("props").get("props", {})
+            inv = props.get("inventory", [])
+            if iid not in inv:
+                print(f"  !! {name} 没有进背包，立即停止。")
+                print("     说明当前不在城镇或状态异常 —— 继续搬会继续丢东西。")
+                print("     先在游戏里回城，再重跑这条命令。")
+                bridge.close()
+                return 1
+            slot = inv.index(iid)
+            bridge.call("salvage", slots=[slot])
+            time.sleep(args.delay)
+            freed += 1
+            print(f"  [{freed}/{args.need}] 取出并分解 {name}（{rarity}）")
+
+        print()
+        st = bridge.call("status")
+        free = int(st.get("storage_cap", 0)) - int(st.get("storage_used", 0))
+        print(f"腾出 {freed} 格，仓库现在空闲 {free} 格。")
+        if free:
+            print("接下来可以跑：MLIAssistant.exe stash")
+        return 0
+    finally:
+        if paused_here and getattr(args, "resume", False):
+            try:
+                bridge.call("control", paused=False)
+            except BridgeError:
+                pass
+        bridge.close()
+
+
 def cmd_stash(args: argparse.Namespace) -> int:
     """Move bag materials into the storage tabs.
 
@@ -1963,6 +2053,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_stash.add_argument("--page", type=int, default=0, help="目标仓库页（默认 0）")
     p_stash.add_argument("--dry-run", action="store_true", help="只列出来，不搬")
     p_stash.set_defaults(func=cmd_stash)
+    p_clean = sub.add_parser("storage-clean", help="腾仓库：取出低稀有度装备并分解（需在城镇）")
+    p_clean.add_argument("--need", type=int, default=20, help="要腾出多少格（默认 20）")
+    p_clean.add_argument("--rarity", default="Common", help="清理到这一档为止（默认 Common）")
+    p_clean.add_argument("--delay", type=float, default=2.0, help="每步等待秒数（默认 2）")
+    p_clean.add_argument("--dry-run", action="store_true", help="只统计，不取出")
+    p_clean.add_argument("--resume", action="store_true", help="结束后恢复自动化")
+    p_clean.set_defaults(func=cmd_storage_clean)
     sub.add_parser("doctor", help="环境自检：新机器先跑这个").set_defaults(func=cmd_doctor)
     return parser
 
