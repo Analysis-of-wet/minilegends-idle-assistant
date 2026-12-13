@@ -86,7 +86,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
     "auto_stage": True,      # 自动推图 / 阵亡后回退
     "defeat_back_after": 3,  # 连续阵亡几次后回退一图
-    "push_stall_minutes": 8,      # 卡在同一关多久没有任何进展就退回
+    "push_stall_minutes": 3,      # 本关击杀数多久没涨就判定卡住
     "push_retry_minutes": 10,      # 回退挂机后多久再试推图
     "push_retry_power_gain": 0.03, # 战力涨这么多就提前再试（3%）
     "lock_stage": 0,         # >0 时锁定刷这一关
@@ -444,6 +444,9 @@ class Automation:
         self._boss_idle_since = 0.0
         # 启动即生效：如果一上来就卡在瓶颈关（从没通过关），也要能判断
         self.last_clear_at = time.time()
+        self._combat_path = ""
+        self._last_defeated = -1
+        self._last_defeated_at = 0.0
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -594,6 +597,27 @@ class Automation:
         finally:
             bridge.close()
 
+    def combat_defeated(self, bridge: Bridge) -> int | None:
+        """本关已击杀的怪物数；读不到返回 None。
+
+        combat_director 的 defeated 是本关累计击杀，切关会归零。它比「多久
+        没通关」可靠得多：怪物多、打得慢的关卡照样在涨。
+        """
+        if self._combat_path:
+            res = bridge.call("node", path=self._combat_path, prop="defeated")
+            if res.get("ok"):
+                return int(res.get("value") or 0)
+            self._combat_path = ""
+        hits = bridge.call("tree").get("hits", [])
+        for hit in hits:
+            if "combat_director" in (hit.get("script") or ""):
+                self._combat_path = hit["path"]
+                res = bridge.call("node", path=self._combat_path, prop="defeated")
+                if res.get("ok"):
+                    return int(res.get("value") or 0)
+                break
+        return None
+
     def tick_stage(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         st = bridge.call("stage")
         if not st.get("ok"):
@@ -680,23 +704,32 @@ class Automation:
         # until the retry window is over; otherwise we push the frontier.
         if self.lock_stage:
             target = self.lock_stage
-        elif self.defeats > 0 and now < self.next_push_at:
+        elif now < self.next_push_at:
+            # 冷却期内留在安全关。这里不能要求 defeats > 0：卡关（打不动但
+            # 没死）时阵亡数是 0，那样刚退回去下一轮又会被推回瓶颈关。
             target = safe
         else:
             target = frontier
 
-        # 打不动同样算卡住：只认「阵亡 3 次」的话，遇到「打不死怪、怪也打不死你」
-        # 的关卡会永久停在原地（满血、零收益）。
-        if running and active == target == frontier and self.last_clear_at:
-            stall = float(rules.get("push_stall_minutes", 8)) * 60.0
-            if now - self.last_clear_at > stall:
-                minutes = int(stall // 60)
-                log_line(f"关卡 {target} 打了 {minutes} 分钟没有进展 -> 退回 {safe} 挂机")
-                self.last_clear_at = now
-                self.next_push_at = now + float(rules.get("push_retry_minutes", 10)) * 60.0
-                bridge.call("auto", auto_advance=False, auto_repeat=True)
-                bridge.call("start_stage", stage=safe)
-                return
+        # 卡住 = 打不出伤害（击杀数不涨），不是「不通关的时间太长」。
+        # 有些关怪物多、打得慢，但一直在推进，那种要继续打。
+        if running and active == target == frontier:
+            defeated = self.combat_defeated(bridge)
+            if defeated is not None:
+                if defeated != self._last_defeated:
+                    self._last_defeated = defeated
+                    self._last_defeated_at = now
+                else:
+                    stall = float(rules.get("push_stall_minutes", 3)) * 60.0
+                    if self._last_defeated_at and now - self._last_defeated_at > stall:
+                        minutes = int(stall // 60)
+                        log_line(f"关卡 {target} 已有 {minutes} 分钟打不动任何怪 -> 退回 {safe} 挂机")
+                        self._last_defeated = -1
+                        self._last_defeated_at = now
+                        self.next_push_at = now + float(rules.get("push_retry_minutes", 10)) * 60.0
+                        bridge.call("auto", auto_advance=False, auto_repeat=True)
+                        bridge.call("start_stage", stage=safe)
+                        return
 
         # Already fighting the target stage -> leave it alone.
         if running and active == target:
