@@ -408,6 +408,7 @@ func _candidates() -> Dictionary:
 	var order := {"Common": 0, "Uncommon": 1, "Rare": 2, "Epic": 3, "Legendary": 4, "Excellent": 5}
 	var limit := int(order.get(_cap, 0))
 	var keep_rank := int(order.get(_keep_from, 3))
+	var museum_keep := _museum_keep_ids()
 	var out: Array = []
 	var inv := _inventory()
 	for i in range(inv.size()):
@@ -433,6 +434,8 @@ func _candidates() -> Dictionary:
 			continue
 		if _hero.call("item_dismantle_locked", id):
 			continue
+		if museum_keep.has(id):
+			continue        # 博物馆（已开始/可捐的订单）要用，别拆
 		if int(d.get("forge_level", 0)) != 0:
 			continue
 		if int(d.get("stellar_level", 0)) != 0:
@@ -1445,6 +1448,52 @@ func _load_museum_orders() -> Array:
 
 
 # Find every exhibit whose requirements we can already satisfy.
+# 博物馆需要保留的物品 id。只保护两类，不能按「所有未完成订单的模板」来：
+# 1108 个订单共需 4871 件装备，而玩家通常只有一百来件，全保护等于禁止分解。
+#   1. 已开始（有部分进度）但未完成的订单 —— 它剩下的那几件别拆了
+#   2. 当前就能捐的（feasible）—— auto_museum 下一轮会捐，别让分解抢先
+var _museum_keep_cache: Dictionary = {}
+var _museum_keep_at := 0
+
+func _museum_keep_ids() -> Dictionary:
+	var now := Time.get_ticks_msec()
+	if now - _museum_keep_at < 60000:
+		return _museum_keep_cache
+	var keep := {}
+	var ctx = _hero.call("museum_candidate_context")
+	if typeof(ctx) == TYPE_DICTIONARY:
+		var progress = (ctx as Dictionary).get("progress", {})
+		if typeof(progress) == TYPE_DICTIONARY:
+			for o in _load_museum_orders():
+				var od = o as Dictionary
+				var oid := str(od.get("id", ""))
+				if oid == "" or not (progress as Dictionary).has(oid):
+					continue
+				var po = (progress as Dictionary)[oid]
+				if typeof(po) != TYPE_DICTIONARY:
+					continue
+				var reqs = od.get("requirements", [])
+				if typeof(reqs) != TYPE_ARRAY:
+					continue
+				for rq in (reqs as Array):
+					var rqd = rq as Dictionary
+					var rid := str(rqd.get("id", ""))
+					if float((po as Dictionary).get(rid, 0.0)) >= 1.0:
+						continue
+					var cs = _hero.call("museum_candidates", oid, rid, ctx)
+					if typeof(cs) == TYPE_ARRAY:
+						for c in (cs as Array):
+							keep[str((c as Dictionary).get("id", ""))] = true
+	var scan := _museum_scan()
+	if typeof(scan) == TYPE_DICTIONARY:
+		for f in (scan.get("feasible", []) as Array):
+			for iid in ((f as Dictionary).get("items", []) as Array):
+				keep[str(iid)] = true
+	_museum_keep_cache = keep
+	_museum_keep_at = now
+	return keep
+
+
 func _museum_scan() -> Dictionary:
 	if not _state_ready():
 		return _error("character not loaded")
@@ -1474,9 +1523,11 @@ func _museum_scan() -> Dictionary:
 			if typeof(po) == TYPE_DICTIONARY:
 				prog = po as Dictionary
 
+		# 每一件需求独立判断：有候选就捐，不要求整个订单凑齐。
+		# 游戏本身支持部分捐赠（progress 是 {r0:1, r1:0} 这种按需求记的），
+		# 之前「必须全满足才算可行」会把差一件的订单全卡住。
 		var picks: Array = []
 		var all_done := true
-		var ok := true
 		for rq in reqs:
 			var rqd = rq as Dictionary
 			var rid := str(rqd.get("id", ""))
@@ -1485,21 +1536,19 @@ func _museum_scan() -> Dictionary:
 			all_done = false
 			var tpl := str(rqd.get("template", ""))
 			if typeof(by_template) == TYPE_DICTIONARY and not (by_template as Dictionary).has(tpl):
-				ok = false
 				if int(rqd.get("min_upgrade", 0)) > 0:
 					blocked_upgrade += 1
-				break
+				continue
 			var cs = _hero.call("museum_candidates", oid, rid, ctx)
 			if typeof(cs) != TYPE_ARRAY or (cs as Array).is_empty():
-				ok = false
 				if int(rqd.get("min_upgrade", 0)) > 0:
 					blocked_upgrade += 1
-				break
+				continue
 			picks.append(str((cs as Array)[0].get("id", "")))
 		if all_done:
 			done_count += 1
 			continue
-		if ok:
+		if not picks.is_empty():
 			feasible.append({
 				"id": oid,
 				"name": str(od.get("name", "")),
