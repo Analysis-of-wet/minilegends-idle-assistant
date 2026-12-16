@@ -84,6 +84,9 @@ DEFAULT_RULES: dict[str, Any] = {
     "museum_upgrade_max_stones": 60,    # 每轮强化预算（石头）
     "museum_upgrade_max_items": 1,      # 每轮最多强化几个展品
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
+    "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
+    "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
+    "sell_interval_seconds": 20,  # 背包里可卖装备的检查间隔
     "auto_stage": True,      # 自动推图 / 阵亡后回退
     "defeat_back_after": 3,  # 连续阵亡几次后回退一图
     "push_stall_minutes": 3,      # 本关击杀数多久没涨就判定卡住
@@ -433,6 +436,147 @@ def pick_candidates(candidates: list[dict[str, Any]], cap: str, limit: int,
     return picked
 
 
+# --------------------------------------------------------------- selling
+
+# 材料 / 消耗品不是装备，不算在“普通装备”里（普通锻造石之类不能卖商店）
+NOT_EQUIPMENT_KINDS = {"", "material", "quest", "potion", "buff"}
+
+
+def bag_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[str, Any]]:
+    """背包里可以卖给商店的装备：稀有度不高于 cap、未锁定、非市场交易品。"""
+    cap_rank = int(RARITY_ORDER.get(rarity_cap, 0))
+    bag = bridge.call("bag").get("items") or []
+    trade = bridge.call("trade").get("items") or []
+    protected: set[int] = set()
+    for row in trade:
+        # 只跳过真正能上市场卖的（can_offer 对本地掉落也常常是 true，不能用它判断）
+        if row.get("tradeable"):
+            try:
+                protected.add(int(row.get("slot")))
+            except (TypeError, ValueError):
+                pass
+    out: list[dict[str, Any]] = []
+    for item in bag:
+        kind = str(item.get("kind") or "")
+        if kind in NOT_EQUIPMENT_KINDS:
+            continue
+        rank = int(RARITY_ORDER.get(str(item.get("rarity") or ""), 9))
+        if rank > cap_rank:
+            continue
+        if item.get("locked"):
+            continue
+        try:
+            slot = int(item.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        if slot in protected:
+            continue
+        out.append(item)
+    return out
+
+
+def storage_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[str, Any]]:
+    """仓库里可以卖掉换钱的装备。"""
+    cap_rank = int(RARITY_ORDER.get(rarity_cap, 0))
+    items = bridge.call("storage").get("items") or []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        kind = str(item.get("kind") or "")
+        if kind in NOT_EQUIPMENT_KINDS:
+            continue
+        rank = int(RARITY_ORDER.get(str(item.get("rarity") or ""), 9))
+        if rank > cap_rank:
+            continue
+        if item.get("locked"):
+            continue
+        out.append(item)
+    return out
+
+
+def find_shop_path(bridge: Bridge) -> str:
+    """商店界面节点（shop_hud.gd）的当前路径；路径里的编号每次重载会变。"""
+    hits = bridge.call("tree", pattern="", depth=14).get("hits") or []
+    for hit in hits:
+        # 注意别匹配到 cosmetic_shop_hud.gd（它不带出售背包物品的接口）
+        if str(hit.get("script") or "").endswith("/shop_hud.gd"):
+            return str(hit.get("path") or "")
+    return ""
+
+
+def _wait_in_bag(bridge: Bridge, item_id: str, timeout: float = 3.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        inv = (bridge.call("props").get("props") or {}).get("inventory") or []
+        if item_id in inv:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _sell_at_shop(bridge: Bridge, shop_path: str, slots: list[int]) -> dict[str, Any]:
+    """用游戏商店自己的流程把背包里指定槽位的物品卖掉。
+
+    商店只有背包物品能卖；选品用 _select_sell（按槽位），成交要调两次
+    _transact：第一次进入确认态，第二次才真正扣物品记账。金币由游戏的
+    gold-receipts 结算，会在下次开始/结算关卡时入账。
+    """
+    if not shop_path:
+        return {"ok": False, "error": "找不到商店节点 (shop_hud.gd)"}
+    if not slots:
+        return {"ok": True, "selected": 0}
+
+    def node_call(method: str, args: list[Any] | None = None) -> dict[str, Any]:
+        return bridge.call("callnode", path=shop_path, method=method, args=args or [])
+
+    # 必须先真正把商店界面打开：界面没构建时直接调 _set_mode 会让游戏
+    # 访问冲突崩溃（已实测两次 0xc0000005）
+    is_open = bridge.call("node", path=shop_path, prop="is_open").get("value") is True
+    we_opened = False
+    if not is_open:
+        node_call("open")
+        for _ in range(30):
+            time.sleep(0.15)
+            if bridge.call("node", path=shop_path, prop="is_open").get("value") is True:
+                is_open = True
+                we_opened = True
+                break
+        if not is_open:
+            return {"ok": False, "error": "商店没有打开（可能不在城镇）"}
+
+    try:
+        was_buying = bridge.call("node", path=shop_path, prop="_buying").get("value")
+        node_call("_set_mode", [False])          # 切到出售页
+        node_call("_clear_sell_selection")
+        for slot in slots:
+            node_call("_select_sell", [int(slot)])
+        selection = bridge.call("node", path=shop_path, prop="_sale_selection").get("value")
+        if not isinstance(selection, dict) or not selection:
+            node_call("_clear_sell_selection")
+            return {"ok": False, "error": "商店没有选中任何物品", "selected": 0}
+        selected = len(selection)
+        node_call("_transact", [False])
+        time.sleep(0.35)
+        node_call("_transact", [False])
+        time.sleep(0.45)
+        left = bridge.call("node", path=shop_path, prop="_sale_selection").get("value")
+        left_count = len(left) if isinstance(left, dict) else 0
+        if left_count:
+            node_call("_clear_sell_selection")
+        # 恢复原来的买入/出售标签，免得下次玩家打开商店停在出售页
+        if was_buying is True:
+            node_call("_set_mode", [True])
+        if left_count:
+            return {"ok": False, "error": f"还有 {left_count} 件没有卖出",
+                    "selected": selected - left_count}
+        return {"ok": True, "selected": selected}
+    finally:
+        if we_opened:
+            try:
+                node_call("close")
+            except BridgeError:
+                pass
+
+
 # ------------------------------------------------------------- automation
 
 class Automation:
@@ -471,6 +615,9 @@ class Automation:
         self._last_defeated = -1
         self._last_defeated_at = 0.0
         self._stage_requested_at = 0.0
+        self.last_sell = 0.0
+        self.sold_total = 0
+        self._shop_path = ""
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -609,7 +756,10 @@ class Automation:
             if dismissed.get("pressed"):
                 log_line(f"已关闭欢迎回来弹窗（{dismissed.get('pressed')}）")
 
-            if rules.get("auto_stage"):
+            selling_town = False
+            if rules.get("auto_sell", True):
+                selling_town = self.tick_sell(bridge, rules)
+            if rules.get("auto_stage") and not selling_town:
                 self.tick_stage(bridge, rules)
             if rules.get("auto_equip"):
                 self.tick_equip(bridge, rules)
@@ -648,6 +798,88 @@ class Automation:
                     return int(res.get("value") or 0)
                 break
         return None
+
+    def _shop(self, bridge: Bridge) -> str:
+        """商店节点路径（缓存；场景重载后节点名可能变化，这里会重新查找）。"""
+        if self._shop_path:
+            probe = bridge.call("node", path=self._shop_path, prop="is_open")
+            if probe.get("ok"):
+                return self._shop_path
+            self._shop_path = ""
+        self._shop_path = find_shop_path(bridge)
+        return self._shop_path
+
+    def tick_sell(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
+        """把普通装备卖给商店换金币；返回 True=正在城镇清仓库，这轮先别开局。
+
+        背包里的装备在关卡里也能卖（游戏商店的出售方法只认背包）；仓库里的
+        必须回城后用 withdraw_item 拿出来，所以只在城镇时处理仓库。
+        """
+        now = time.time()
+        rarity = str(rules.get("sell_rarity", "Common"))
+        interval = float(rules.get("sell_interval_seconds", 20))
+
+        # 1) 背包里的普通装备（不打断当前关卡）
+        if now - self.last_sell >= interval:
+            self.last_sell = now
+            targets = bag_sell_targets(bridge, rarity)
+            if targets:
+                shop = self._shop(bridge)
+                if not shop:
+                    return False
+                opened = bridge.call("node", path=shop, prop="is_open").get("value")
+                if opened is True:
+                    return False        # 玩家自己开着商店，别去动他的选择
+                # 分批卖，每批最多 6 件，稳一点
+                res = _sell_at_shop(bridge, shop, [int(t["slot"]) for t in targets[:6]])
+                if res.get("ok"):
+                    sold = int(res.get("selected", 0))
+                    if sold:
+                        self.sold_total += sold
+                        log_line(f"卖出 {sold} 件{rarity}装备（本次共 {self.sold_total} 件），"
+                                 "金币将在下次开始关卡时结算到账")
+                    if len(targets) > 6:
+                        self.last_sell = 0.0      # 还有剩下的，下一轮接着卖
+                else:
+                    log_line(f"自动出售失败：{res.get('error')}")
+
+        # 2) 仓库里的普通装备：只有在城镇才能安全取出
+        try:
+            town = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            return False
+        if not town:
+            return False
+        if bag_sell_targets(bridge, rarity):
+            return False            # 背包里还有没卖掉的目标件，先别继续取
+        store_targets = storage_sell_targets(bridge, rarity)
+        if not store_targets:
+            return False
+        status = bridge.call("status")
+        free = int(status.get("bag_cap", 50)) - int(status.get("bag_used", 0))
+        if free <= 0:
+            log_line("仓库里还有普通装备，但背包已满，取不出来卖")
+            return True
+        moved = 0
+        for item in store_targets[:min(free, 24)]:
+            try:
+                res = bridge.call("call", method="withdraw_item", args=[int(item["slot"])])
+            except BridgeError as exc:
+                log_line(f"仓库取出失败：{exc}")
+                break
+            if res.get("result") is not True:
+                log_line(f"仓库取出失败：{item.get('name_cn') or item.get('name')}"
+                         f"（{res.get('error') or '被拒绝'}）")
+                break
+            if not _wait_in_bag(bridge, str(item.get("id"))):
+                log_line("仓库物品取出后不在背包，已停止搬仓库（避免丢物品）")
+                return True
+            moved += 1
+            time.sleep(0.8)           # 放慢点，连续快速取仓库物品曾让游戏崩过
+        if moved:
+            log_line(f"从仓库存出 {moved} 件{rarity}装备，下一轮卖出")
+            self.last_sell = 0.0          # 下一轮立刻把这批卖掉
+        return moved > 0
 
     def tick_stage(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         st = bridge.call("stage")
@@ -886,7 +1118,13 @@ class Automation:
         cap = rules.get("rarity_cap", "Common")
         keep = rules.get("keep_rarity", "Epic")
         data = bridge.call("candidates")
-        slots = pick_candidates(data.get("candidates", []), cap, limit, keep)
+        cands = data.get("candidates", [])
+        if rules.get("auto_sell", True):
+            # 要拿去卖钱的稀有度别拆成材料
+            sell_rank = int(RARITY_ORDER.get(str(rules.get("sell_rarity", "Common")), 0))
+            cands = [c for c in cands
+                     if int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)) > sell_rank]
+        slots = pick_candidates(cands, cap, limit, keep)
         if not slots:
             return
         result = bridge.call("salvage", slots=slots)
@@ -1857,6 +2095,100 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sell_common(args: argparse.Namespace) -> int:
+    """把普通装备卖给商店换金币：背包里的随时能卖，仓库里的要先回城取出。"""
+    rules = load_rules()
+    rarity = args.rarity or str(rules.get("sell_rarity", "Common"))
+    bridge = open_bridge(rules)
+    paused_here = False
+    try:
+        if args.dry_run:
+            bags = bag_sell_targets(bridge, rarity)
+            stores = storage_sell_targets(bridge, rarity)
+            print(f"可卖的 {rarity} 及以下装备：背包 {len(bags)} 件，仓库 {len(stores)} 件")
+            for it in bags[:40]:
+                print(f"  [背包 {int(it['slot']):2d}] {it.get('name_cn') or it.get('name')}"
+                      f"（{it.get('rarity_cn') or it.get('rarity')}）")
+            if len(bags) > 40:
+                print(f"  …… 背包还有 {len(bags) - 40} 件")
+            for it in stores[:40]:
+                print(f"  [仓库 {int(it['slot']):3d}] {it.get('name_cn') or it.get('name')}"
+                      f"（{it.get('rarity_cn') or it.get('rarity')}）")
+            if len(stores) > 40:
+                print(f"  …… 仓库还有 {len(stores) - 40} 件")
+            return 0
+
+        town = bridge.call("call", method="constellation_in_town").get("result") is True
+        if not town:
+            # 仓库物品只有回城才取得出；顺手暂停自动化，避免它立刻又开局
+            try:
+                bridge.call("control", paused=True)
+                paused_here = True
+            except BridgeError:
+                pass
+            bridge.call("home")
+            for _ in range(20):
+                time.sleep(1.0)
+                town = bridge.call("call", method="constellation_in_town").get("result") is True
+                if town:
+                    break
+            if not town:
+                print("没能回到城镇（可能还停在关卡结算界面）。请先手动回城再运行 sell-common。")
+                return 1
+
+        shop = find_shop_path(bridge)
+        if not shop:
+            print("找不到商店节点（shop_hud.gd），无法出售。")
+            return 1
+        sold_total = 0
+        for _ in range(40):
+            bags = bag_sell_targets(bridge, rarity)
+            if bags:
+                res = _sell_at_shop(bridge, shop, [int(x["slot"]) for x in bags[:6]])
+                if not res.get("ok"):
+                    print(f"出售失败：{res.get('error')}")
+                    break
+                done = int(res.get("selected", 0))
+                sold_total += done
+                print(f"  卖出背包 {done} 件{rarity}装备", flush=True)
+                time.sleep(0.6)
+                shop = find_shop_path(bridge) or shop
+                continue
+            stores = storage_sell_targets(bridge, rarity)
+            if not stores:
+                break
+            st = bridge.call("status")
+            free = int(st.get("bag_cap", 50)) - int(st.get("bag_used", 0))
+            if free <= 0:
+                print("背包已满，仓库里的装备取不出来了。")
+                break
+            moved = 0
+            for it in stores[:min(free, 24)]:
+                r = bridge.call("call", method="withdraw_item", args=[int(it["slot"])])
+                if r.get("result") is not True:
+                    print(f"  取不出来：{it.get('name_cn') or it.get('name')}"
+                          f"（{r.get('error') or '被拒绝'}）")
+                    break
+                if not _wait_in_bag(bridge, str(it.get("id"))):
+                    print("  !! 取出后没有进背包，立即停止，避免继续丢物品。")
+                    return 1
+                moved += 1
+                time.sleep(1.0)       # 放慢点，连续快速取仓库物品曾让游戏崩过
+            if not moved:
+                break
+            print(f"  从仓库存出 {moved} 件", flush=True)
+        print(f"共卖出 {sold_total} 件{rarity}装备。"
+              "金币按游戏结算规则在下次开始关卡时到账。")
+        return 0
+    finally:
+        if paused_here and getattr(args, "resume", False):
+            try:
+                bridge.call("control", paused=False)
+            except BridgeError:
+                pass
+        bridge.close()
+
+
 def cmd_storage_clean(args: argparse.Namespace) -> int:
     """腾仓库：把低稀有度装备取出来分解。
 
@@ -2150,6 +2482,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--dry-run", action="store_true", help="只统计，不取出")
     p_clean.add_argument("--resume", action="store_true", help="结束后恢复自动化")
     p_clean.set_defaults(func=cmd_storage_clean)
+
+    p_sell = sub.add_parser("sell-common", help="把普通装备卖成金币（背包 + 仓库，仓库需回城）")
+    p_sell.add_argument("--rarity", default="", help="卖到这一稀有度为止（默认读规则 sell_rarity，即 Common）")
+    p_sell.add_argument("--dry-run", action="store_true", help="只列出，不实际卖出")
+    p_sell.add_argument("--resume", action="store_true", help="结束后恢复自动化")
+    p_sell.set_defaults(func=cmd_sell_common)
     sub.add_parser("doctor", help="环境自检：新机器先跑这个").set_defaults(func=cmd_doctor)
     return parser
 

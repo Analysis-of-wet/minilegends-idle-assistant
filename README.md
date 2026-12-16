@@ -1,7 +1,7 @@
 # Mini Legends Idle 挂机助手
 
 为 [Mini Legends Idle](https://store.steampowered.com/app/5449680/)（Steam AppID 5449680，
-Godot 4 引擎）做的**不碰鼠标**的挂机助手：自动分解、自动换装、自动推图。
+Godot 4 引擎）做的**不碰鼠标**的挂机助手：自动出售普通装备、自动分解、自动换装、自动推图。
 
 它只调用游戏自己暴露的方法（Godot autoload），**不模拟鼠标键盘、不改数值、不读写内存**。
 
@@ -16,7 +16,8 @@ Godot 4 引擎）做的**不碰鼠标**的挂机助手：自动分解、自动�
 
 | 功能 | 说明 |
 | --- | --- |
-| 自动分解 | 背包+仓库占用率超过阈值（默认 80%）就按稀有度上限清理，`Epic` 及以上永不分解 |
+| 自动出售 | 普通（`Common`）装备直接卖给商店换金币：背包里随时卖，仓库里的回城取出再卖；可交易装备与材料不卖 |
+| 自动分解 | 背包+仓库占用率超过阈值（默认 80%）就按稀有度上限清理，`Epic` 及以上永不分解；已交给"自动出售"的稀有度不再分解 |
 | 自动换装 | 用游戏自己的 `combat_power_comparison()` 判定，只换真的更强的那件；支持首饰等新槽位；**可交易的装备不穿也不拆** |
 | 自动推图 | 通关后自动打下一关；连续阵亡 3 次回退到已通关最高关挂机，过一段时间再试 |
 | 首领巡回 | 地图上有巡回时优先打，长时间没真打起来会自动放弃、回到推图 |
@@ -58,6 +59,7 @@ MLIAssistant.exe bag            背包清单（中文名 + 部位 + 稀有度）
 MLIAssistant.exe gear           装备战力对比
 MLIAssistant.exe trade          每件物品能否交易，以及判定依据
 MLIAssistant.exe stash          把背包里的材料存进仓库（--dry-run 先看）
+MLIAssistant.exe sell-common    把普通装备卖成金币（背包 + 仓库，仓库需回城；--dry-run 先看）
 MLIAssistant.exe storage-clean  腾仓库：取出低稀有度装备并分解（需在城镇）
 MLIAssistant.exe salvage        立即分解一批（--dry-run 只看不动手）
 MLIAssistant.exe stage          关卡信息 / --set N 切关 / --lock N 锁定
@@ -109,6 +111,9 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `respect_loot_filter` | true | 只拆游戏筛选项里标了「分解」的 |
 | `auto_equip` | true | 自动换装 |
 | `equip_min_gain` | 0 | 至少提升多少战力才换 |
+| `auto_sell` | true | 自动出售普通装备换金币（背包+仓库） |
+| `sell_rarity` | Common | 卖到这一稀有度（含），默认只卖普通装备 |
+| `sell_interval_seconds` | 20 | 检查背包可卖装备的间隔 |
 | `auto_stage` | true | 自动推图 / 阵亡回退 |
 | `defeat_back_after` | 3 | 连续阵亡几次回退 |
 | `push_retry_minutes` | 120 | 回退后多久再试推图（默认 2 小时） |
@@ -116,7 +121,7 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 
 ## 兼容性
 
-- 已验证：**游戏 0.3.23**、Godot **4.4.1**、Windows 10/11 x64
+- 已验证：**游戏 1.0.1**、Godot **4.4.1**、Windows 10/11 x64
 - 游戏更新会覆盖 pck：启动器检测到非注入版会先刷新备份再重新注入
 - UI 节点路径或内部方法改名会让部分功能失效（例如注入点找不到 `adventure_map`）。
   这种时候看 `assistant.log` 里的错误，通常在 `live_sync_bridge.gd` 里补一个入口即可
