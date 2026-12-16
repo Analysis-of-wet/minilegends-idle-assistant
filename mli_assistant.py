@@ -564,7 +564,14 @@ class Automation:
                                 if pressed:
                                     log_line(f"已按「{pressed[0]}」进入世界，等待角色加载…")
                                 else:
-                                    log_line(f"进不去角色大厅：{res.get('error')}")
+                                    # 1.0.1 起角色大厅可能先显示 Retry（连接重试），
+                                    # 点一下它会变成 Enter world，下一轮再进
+                                    retry = bridge.call("press_button", contains=["Retry"])
+                                    rp = retry.get("pressed") or []
+                                    if rp:
+                                        log_line("角色大厅在重试连接，已点「Retry」，稍后再进")
+                                    else:
+                                        log_line(f"进不去角色大厅：{res.get('error')}")
                         except BridgeError as exc:
                             log_line(f"进入世界失败：{exc}")
                 return
@@ -1696,7 +1703,7 @@ def cmd_clean_crash(args: argparse.Namespace) -> int:
     return 0
 
 
-VERIFIED_GAME_VERSION = "0.3.23"
+VERIFIED_GAME_VERSION = "1.0.1"
 PROBE_COMMANDS = ("status", "bag", "gear", "stage", "boss_route", "trade", "museum_scan")
 
 
