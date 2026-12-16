@@ -111,7 +111,7 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `equip_min_gain` | 0 | 至少提升多少战力才换 |
 | `auto_stage` | true | 自动推图 / 阵亡回退 |
 | `defeat_back_after` | 3 | 连续阵亡几次回退 |
-| `push_retry_minutes` | 10 | 回退后多久再试推图 |
+| `push_retry_minutes` | 120 | 回退后多久再试推图（默认 2 小时） |
 | `auto_museum` | false | 自动点亮博物馆（服务端尚未落地，默认只扫描不捐赠） |
 
 ## 兼容性

@@ -87,7 +87,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_stage": True,      # 自动推图 / 阵亡后回退
     "defeat_back_after": 3,  # 连续阵亡几次后回退一图
     "push_stall_minutes": 3,      # 本关击杀数多久没涨就判定卡住
-    "push_retry_minutes": 10,      # 回退挂机后多久再试推图
+    "push_retry_minutes": 120,     # 回退挂机后多久再试推图（默认 2 小时）
     "push_retry_power_gain": 0.03, # 战力涨这么多就提前再试（3%）
     "lock_stage": 0,         # >0 时锁定刷这一关
     "auto_start_game": True, # 游戏没开就自动启动
@@ -178,6 +178,28 @@ def save_rules(rules: dict[str, Any]) -> None:
     path = rules_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def push_retry_file() -> Path:
+    return runtime_dir() / "push_retry.json"
+
+
+def load_push_retry() -> float:
+    """上次回退挂机排的下次推图时间；助手重启后继续生效。"""
+    try:
+        data = json.loads(push_retry_file().read_text(encoding="utf-8"))
+        return float(data.get("next_push_at", 0.0))
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def save_push_retry(next_push_at: float) -> None:
+    try:
+        path = push_retry_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"next_push_at": next_push_at}), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def log_line(message: str) -> None:
@@ -434,7 +456,8 @@ class Automation:
         self.last_museum = 0.0
         self.last_museum_upgrade = 0.0
         self.pushing = False
-        self.next_push_at = 0.0
+        saved_next = load_push_retry()
+        self.next_push_at = saved_next if saved_next > time.time() else 0.0
         self.last_power = 0.0
         self._paused_notice = False
         self._boss_done = False
@@ -702,11 +725,12 @@ class Automation:
             self.defeats = 0
             self.pushing = False
             self.last_power = power
-            self.next_push_at = now + float(rules.get("push_retry_minutes", 10)) * 60.0
+            self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
+            save_push_retry(self.next_push_at)
             bridge.call("auto", auto_advance=False, auto_repeat=True)
             bridge.call("start_stage", stage=safe)
             log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {safe} 挂机，"
-                     f"{rules.get('push_retry_minutes', 10)} 分钟后再试推图")
+                     f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
             return
 
         # Where do we want to be?  After a defeat we stay on the safe stage
@@ -735,7 +759,8 @@ class Automation:
                         log_line(f"关卡 {target} 已有 {minutes} 分钟打不动任何怪 -> 退回 {safe} 挂机")
                         self._last_defeated = -1
                         self._last_defeated_at = now
-                        self.next_push_at = now + float(rules.get("push_retry_minutes", 10)) * 60.0
+                        self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
+                        save_push_retry(self.next_push_at)
                         bridge.call("auto", auto_advance=False, auto_repeat=True)
                         bridge.call("start_stage", stage=safe)
                         return
