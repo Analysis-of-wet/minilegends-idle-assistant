@@ -528,20 +528,26 @@ def _sell_at_shop(bridge: Bridge, shop_path: str, slots: list[int]) -> dict[str,
     def node_call(method: str, args: list[Any] | None = None) -> dict[str, Any]:
         return bridge.call("callnode", path=shop_path, method=method, args=args or [])
 
-    # 必须先真正把商店界面打开：界面没构建时直接调 _set_mode 会让游戏
-    # 访问冲突崩溃（已实测两次 0xc0000005）
+    # 必须先让商店界面构建好：界面没建时直接调 _set_mode 会让游戏访问冲突
+    # 崩溃（实测 0xc0000005）。在城镇 open() 会真正打开界面；在关卡里
+    # open() 不显示界面，但会把 _ui_built 置真，之后同样可以走出售流程。
     is_open = bridge.call("node", path=shop_path, prop="is_open").get("value") is True
+    ui_built = bridge.call("node", path=shop_path, prop="_ui_built").get("value") is True
     we_opened = False
-    if not is_open:
+    if not is_open and not ui_built:
         node_call("open")
         for _ in range(30):
             time.sleep(0.15)
             if bridge.call("node", path=shop_path, prop="is_open").get("value") is True:
                 is_open = True
+                ui_built = True
                 we_opened = True
                 break
-        if not is_open:
-            return {"ok": False, "error": "商店没有打开（可能不在城镇）"}
+            if bridge.call("node", path=shop_path, prop="_ui_built").get("value") is True:
+                ui_built = True
+                break
+        if not ui_built:
+            return {"ok": False, "error": "商店界面没准备好（open 失败）"}
 
     try:
         was_buying = bridge.call("node", path=shop_path, prop="_buying").get("value")
