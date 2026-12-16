@@ -447,6 +447,7 @@ class Automation:
         self._combat_path = ""
         self._last_defeated = -1
         self._last_defeated_at = 0.0
+        self._stage_requested_at = 0.0
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -632,6 +633,7 @@ class Automation:
         STATE["stage"] = st
         cleared = int(st.get("highest_cleared", 0))
         active = int(st.get("active_level", 0))
+        run_stage = int(st.get("run_stage", 0))
         running = bool(st.get("running"))
         clears = int(st.get("clears", 0))
         defeats = int(st.get("defeats", 0))
@@ -720,7 +722,7 @@ class Automation:
 
         # 卡住 = 打不出伤害（击杀数不涨），不是「不通关的时间太长」。
         # 有些关怪物多、打得慢，但一直在推进，那种要继续打。
-        if running and active == target == frontier:
+        if running and target == frontier and (active == target or run_stage == target):
             defeated = self.combat_defeated(bridge)
             if defeated is not None:
                 if defeated != self._last_defeated:
@@ -738,8 +740,13 @@ class Automation:
                         bridge.call("start_stage", stage=safe)
                         return
 
-        # Already fighting the target stage -> leave it alone.
-        if running and active == target:
+        # 已经在打目标关就别动。除了 active_level，还要看 run_stage：
+        # 切关后 active_level 要几秒才更新，光看它会导致每轮都重发
+        # explore(target)，把正在进行的切换打断（实测在 44 关连续刷了 85 秒）。
+        # run_stage 只用在一个时间窗内 —— 它不会随切关自动更新，放久了会把
+        # 别的关卡（例如首领巡回的 43）误认成「已经在打 44」。
+        just_requested = (run_stage == target and now - self._stage_requested_at < 20.0)
+        if running and (active == target or just_requested):
             return
 
         # Nothing is running any more (the stage was cleared or we died) or
@@ -747,6 +754,7 @@ class Automation:
         bridge.call("auto", auto_repeat=True, auto_advance=(target == frontier))
         res = bridge.call("start_stage", stage=target)
         self.last_push = now
+        self._stage_requested_at = now
         if res.get("ok"):
             if target == frontier:
                 self.pushing = True
