@@ -1457,33 +1457,48 @@ func _museum_scan() -> Dictionary:
 	var orders := _load_museum_orders()
 	var feasible: Array = []
 	var blocked_upgrade := 0
+	var done_count := 0
 	for o in orders:
 		var od = o as Dictionary
 		var oid := str(od.get("id", ""))
 		if oid == "" or _museum_done.has(oid):
 			continue
-		if typeof(progress) == TYPE_DICTIONARY and (progress as Dictionary).has(oid):
-			continue
 		var reqs = od.get("requirements", [])
 		if typeof(reqs) != TYPE_ARRAY or (reqs as Array).is_empty():
 			continue
+
+		# 服务端返回的该订单进度：{req_id: 0 或 1}
+		var prog: Dictionary = {}
+		if typeof(progress) == TYPE_DICTIONARY and (progress as Dictionary).has(oid):
+			var po = (progress as Dictionary)[oid]
+			if typeof(po) == TYPE_DICTIONARY:
+				prog = po as Dictionary
+
 		var picks: Array = []
+		var all_done := true
 		var ok := true
 		for rq in reqs:
 			var rqd = rq as Dictionary
+			var rid := str(rqd.get("id", ""))
+			if float(prog.get(rid, 0.0)) >= 1.0:
+				continue              # 这个需求已经捐过了
+			all_done = false
 			var tpl := str(rqd.get("template", ""))
 			if typeof(by_template) == TYPE_DICTIONARY and not (by_template as Dictionary).has(tpl):
 				ok = false
 				if int(rqd.get("min_upgrade", 0)) > 0:
 					blocked_upgrade += 1
 				break
-			var cs = _hero.call("museum_candidates", oid, str(rqd.get("id", "")), ctx)
+			var cs = _hero.call("museum_candidates", oid, rid, ctx)
 			if typeof(cs) != TYPE_ARRAY or (cs as Array).is_empty():
 				ok = false
 				if int(rqd.get("min_upgrade", 0)) > 0:
 					blocked_upgrade += 1
 				break
 			picks.append(str((cs as Array)[0].get("id", "")))
+		if all_done:
+			done_count += 1
+			continue
 		if ok:
 			feasible.append({
 				"id": oid,
@@ -1495,7 +1510,7 @@ func _museum_scan() -> Dictionary:
 	return _reply({
 		"feasible": feasible,
 		"total": orders.size(),
-		"done": _museum_done.size(),
+		"done": done_count,
 		"blocked_by_upgrade": blocked_upgrade,
 	})
 
