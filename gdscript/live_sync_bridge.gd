@@ -1746,7 +1746,9 @@ func _try_start_pending() -> void:
 	var now := Time.get_ticks_msec()
 	var delay := 400
 	if _pending_step == 10:
-		delay = 1500
+		# 1.0.1 起 explore() 之后 active_level 要 ~10 秒才更新，1.5 秒会被
+		# 判成「没启动」，然后回退地图流程、助手 20 秒后又重发，卡死循环
+		delay = 12000
 	if _pending_mode == "boss":
 		delay = 900
 	if now - _pending_at < delay:
