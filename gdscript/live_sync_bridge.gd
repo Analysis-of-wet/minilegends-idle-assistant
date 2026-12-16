@@ -450,7 +450,7 @@ func _candidates() -> Dictionary:
 
 # Slots every character always has.  Anything else (earring_*, wings) is an
 # opt-in slot the game only reports once something is worn there.
-const BASE_SLOTS := ["weapon", "helmet", "chest", "pants", "boots"]
+const BASE_SLOTS := ["weapon", "helmet", "chest", "pants", "boots", "offhand"]
 
 
 # Equipped gear plus the strongest bag candidate for every slot the character
@@ -519,6 +519,9 @@ func _gear() -> Dictionary:
 			if _is_tradeable(d):
 				continue
 			if not _hero.call("meets_equipment_level", int(d.get("required_level", 0))):
+				continue
+			var req_class := str(d.get("required_class", ""))
+			if req_class != "" and req_class != _hero_class():
 				continue
 			if not BASE_SLOTS.has(kind) and not bool(_hero.call("can_equip_accessory", item, kind)):
 				continue
@@ -599,6 +602,16 @@ func _cn(text: String) -> String:
 	if out == "":
 		return text
 	return out
+
+
+# 当前角色的职业（warrior / archer / mage），用于过滤带 required_class 的装备
+func _hero_class() -> String:
+	if _hero == null:
+		return ""
+	var ch = _hero.get("character")
+	if typeof(ch) == TYPE_DICTIONARY:
+		return str((ch as Dictionary).get("class", ""))
+	return ""
 
 
 # The game's own answer to "can this be traded?" - the exact caption its item
