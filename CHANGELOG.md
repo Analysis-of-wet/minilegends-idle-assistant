@@ -6,6 +6,19 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.12 — 自动识别并前往公会契约指定关卡做任务
+
+- 新增 `auto_guild_task`（默认开）：每 15 秒检查公会契约列表，通过
+  `guild_catalog.mission(id)` 读取 `type/stage/stage_only/species/target`；
+  对 `species_kills` / `stage_kills` 且 `stage_only=true` 的“在关卡 N 击败敌人”
+  类任务，记录目标关卡（跳过首领关：普通 explore 进不去、留给首领巡回处理）
+- 推图调度优先级改为：`lock_stage` > 公会任务指定关卡 > 冷却期刷经验关
+  (`xp_farm_stage`) > 推图下一关；任务完成后恢复刷经验/推图
+- 任务进度达标后仍由已实现的 `auto_guild_claim` 自动领取，遇到 Guild Seal
+  自动解验证；实测当前角色可识别 r1_103→关卡2、r1_104→关卡4，r1_105 指定
+  关卡6（首领关）会跳过等待首领巡回
+- `guild-claim` 命令保持不变（手动检查/领取/解验证）
+
 ## v0.4.11 — 公会契约自动领取 + Guild Seal 验证自动解
 
 - 新增 `auto_guild_claim`（默认开）：每 15 秒检查公会契约，完成后自动调用

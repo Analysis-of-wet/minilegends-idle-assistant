@@ -82,6 +82,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_equip_storage": True,   # 仓库里（背包满时掉落溢出）有更好的装备也取出来换
     "storage_equip_interval_seconds": 60,  # 扫描仓库装备的间隔
     "auto_guild_claim": True,     # 公会契约完成后自动领取，并自动解 Guild Seal 验证
+    "auto_guild_task": True,      # 自动识别“在指定关卡击杀”类公会契约并前往对应关卡完成
     "auto_museum": False,    # 自动点亮（当前游戏版本服务端未落地，默认关）
     "auto_museum_upgrade": False,  # 自动强化到门槛再点亮（要花钱，默认关）
     "museum_upgrade_max_gold": 50000,   # 每轮强化预算（金币）
@@ -863,6 +864,7 @@ class Automation:
         self.last_bench_check = 0.0
         self.last_guild_check = 0.0
         self.last_guild_claim = 0.0
+        self.guild_task_stage = 0
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -1200,8 +1202,8 @@ class Automation:
         return True
 
     def tick_guild(self, bridge: Bridge, rules: dict[str, Any]) -> None:
-        """公会契约自动领取；遇到 Guild Seal 验证时自动识别符号并提交。"""
-        if not rules.get("auto_guild_claim", True):
+        """公会契约自动领取 + 指定关卡任务自动前往 + Guild Seal 验证自动解。"""
+        if not rules.get("auto_guild_claim", True) and not rules.get("auto_guild_task", True):
             return
         now = time.time()
         if now - self.last_guild_check < 15:
@@ -1238,12 +1240,13 @@ class Automation:
             else:
                 log_line("公会封印验证通过")
             return
-        if now - self.last_guild_claim < 10:
-            return
         try:
             gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
         except BridgeError:
             return
+        task_stage = 0
+        task_note = ""
+        completed = None
         for entry in gp.get("active") or []:
             if not isinstance(entry, dict):
                 continue
@@ -1260,16 +1263,49 @@ class Automation:
                 continue
             target = float(mission.get("target") or 0)
             progress = float(entry.get("progress") or 0)
-            if target <= 0 or progress < target:
+            if target > 0 and progress >= target:
+                if completed is None:
+                    completed = (uid, mid, progress, target)
                 continue
-            self.last_guild_claim = now
-            try:
-                bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
-                log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），自动领取")
-            except BridgeError as exc:
-                log_line(f"公会契约领取失败：{exc}")
-            time.sleep(1.8)
+            # “击败固定关卡敌人”任务：species_kills/stage_kills + stage_only + stage
+            mtype = str(mission.get("type") or "")
+            if (rules.get("auto_guild_task", True) and task_stage == 0
+                    and mtype in ("species_kills", "stage_kills")
+                    and bool(mission.get("stage_only"))):
+                stage = int(mission.get("stage") or 0)
+                if stage < 1:
+                    continue
+                try:
+                    can = bool(bridge.call("call", method="can_enter_stage",
+                                           args=[stage]).get("result"))
+                    cap = str(bridge.call("call", method="boss_stage_caption",
+                                          args=[stage]).get("result") or "")
+                except BridgeError:
+                    continue
+                # 首领关普通 explore 进不去，交给首领巡回流程；这里只选普通关卡
+                if can and not cap:
+                    task_stage = stage
+                    task_note = f"{mid} {progress:.0f}/{target:.0f}"
+        if rules.get("auto_guild_task", True) and task_stage != self.guild_task_stage:
+            if task_stage:
+                log_line(f"公会任务：自动前往关卡 {task_stage} 完成击杀任务（{task_note}）")
+            elif self.guild_task_stage:
+                log_line("公会指定关卡任务已无待完成项，恢复正常挂机")
+            self.guild_task_stage = task_stage
+        if completed is None:
             return
+        if not rules.get("auto_guild_claim", True):
+            return
+        if now - self.last_guild_claim < 10:
+            return
+        uid, mid, progress, target = completed
+        self.last_guild_claim = now
+        try:
+            bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
+            log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），自动领取")
+        except BridgeError as exc:
+            log_line(f"公会契约领取失败：{exc}")
+        time.sleep(1.8)
 
     def _shop(self, bridge: Bridge) -> str:
         """商店节点路径（缓存；场景重载后节点名可能变化，这里会重新查找）。"""
@@ -1447,6 +1483,9 @@ class Automation:
         lock_stage = int(rules.get("lock_stage", 0) or 0)
         if lock_stage:
             target = lock_stage
+        elif self.guild_task_stage:
+            # 公会契约指定了固定关卡击杀任务：优先去把它做完
+            target = self.guild_task_stage
         elif now < self.next_push_at:
             # 冷却期内留在挂机关（默认最高已通关；设了 xp_farm_stage 就刷
             # 经验效率最高的关）。这里不能要求 defeats > 0：卡关（打不动但
