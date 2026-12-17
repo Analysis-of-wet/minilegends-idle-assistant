@@ -6,6 +6,20 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.11 — 公会契约自动领取 + Guild Seal 验证自动解
+
+- 新增 `auto_guild_claim`（默认开）：每 15 秒检查公会契约，完成后自动调用
+  `guild_service.claim(state, uid)` 领取；已实测领取 r1_102 / r1_115 正常到账
+- 遇 Guild Seal（`kind=seal`）验证时自动解：
+  - 挑战在 `HeroState.guild_progress.verification`，每个 `slides[i]` 是 4 帧 32x32
+    灰度线索图（base64）+ `ring/x/y`；把 4 帧逐像素取最大值即可还原清晰的符号轮廓
+  - 与 8 个符号（sun/moon/star/diamond/shield/key/crown/flame，内置 32x32 二值模板）
+    做 Dice + 填充率/长宽比修正匹配，按 `slide.ring` 填成答案数组（0..7）
+  - 通过 `guild_service.verify(state, id, answer)` 提交；置信差不足 0.04 时宁可不交，
+    避免浪费 3 次机会（实测答案 `[4,3,5]` 一次通过并清掉验证）
+- 新增 `guild-claim` 命令（`--dry-run` 只检查/解验证不提交）
+- 已知：公会界面打开时验证面板其实只是展示线索；自动化不需要点 UI，直接走服务接口
+
 ## v0.4.10 — 仓库装备参与换装 + 等级/战力变化自动重测最优经验关
 
 - 自动换装支持仓库：背包满 50/50 时新掉落确实会进仓库；现在用同样的

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -80,6 +81,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_equip": True,      # 自动换上战斗力更高的装备
     "auto_equip_storage": True,   # 仓库里（背包满时掉落溢出）有更好的装备也取出来换
     "storage_equip_interval_seconds": 60,  # 扫描仓库装备的间隔
+    "auto_guild_claim": True,     # 公会契约完成后自动领取，并自动解 Guild Seal 验证
     "auto_museum": False,    # 自动点亮（当前游戏版本服务端未落地，默认关）
     "auto_museum_upgrade": False,  # 自动强化到门槛再点亮（要花钱，默认关）
     "museum_upgrade_max_gold": 50000,   # 每轮强化预算（金币）
@@ -693,6 +695,124 @@ def _sell_at_shop(bridge: Bridge, shop_path: str, slots: list[int]) -> dict[str,
                 pass
 
 
+# ---------------------------------------------------------- guild claims
+
+GUILD_SYMBOLS = ["sun", "moon", "star", "diamond", "shield", "key", "crown", "flame"]
+# 8 个封印符号 32x32 二值模板（由游戏 guild-seal-v1 图标 alpha 生成，位打包 base64）
+GUILD_SYMBOL_BITS = {
+    "sun": "AAAAAACAAQAAwAMAAMADAADgBwDg4YcH4OPHB+Dn5wfgz/cHwP//A8D//wMA//8AAP5/AAD+fwD4//8f/v//f/7//3/+//9/+P//HwD+fwAA//8AgP//AcD//wPgz/cH4OfnB+Djxwfg4YcHAOAHAADAAwAAgAMAAIABAAAAAAA=",
+    "moon": "AAAAAACAfwAA8P8AAPj/AwD+/wcA//8PgP//H8D/Dx7g/wcA4P8BAPD/AQD4/wAA+P8AAPg/AAD4PwAA+D8AAPg/AAD4PwAA+D8AAPh/AAD4/wAA8P8AAOD/AQDg/wcOwP8PHsD//w8A//8HAP//AwD+/wAA8H8AAOA/AAAAAAA=",
+    "star": "AAAAAACAAQAAgAEAAMADAADAAwAAwAMAAMAHAADwDwAA8A8AAPAPAAD4HwAA+B8AAP//AID//wHw//8P/v//f/7//3/+//9/8P//D4D//wEA+B8AAPAPAADwDwAA8A8AAOAHAADgBwAAwAcAAMABAADAAQAAgAEAAAAAAAAAAAA=",
+    "diamond": "AAAAAACAAQAAwAMAAOAHAADwDwAA+B8AAPw/AAD+PwAA//8AgP//AMD//wPA//8D8P//B/D//w/4//8f+P//H/j//x/4//8f8P//D+D//wPA//8DgP//AQD//wAA/n8AAPw/AAD4HwAA+A8AAPAHAADgAwAAwAEAAIABAAAAAAA=",
+    "shield": "AAAAAADwBwAA8A8AAP5/APj//w/4//8f+P//H/j//x/4//8f+P//H/j//x/4//8f+P//D/D//w/w//8P8P//D/D//w/w//8P8P//B+D//wPg//8DwP//AYD//wEA//8AAP5/AAD8PwAA+B8AAPAPAADgBwAAwAMAAIABAAAAAAA=",
+    "key": "AAAAAADgBwAA4A8AAPw/AAD+fwAA/n8AAP//AIA//AGAH/gBgB/4AYAf+AGAP/wBAP//AAD+fwAA/n8AAPgfAAD4HwAA4AcAAOAHAADg/wAA4P8BAOD/AQDg/wEA4P8AAOD/AADg/wEA4P8BAOD/AQDg/wAA4AcAAMAHAAAAAAA=",
+    "crown": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAgAEAAIABAADgBwAA4AcAAPAPAA7wD3Ae+B94fvgffv74H3/+8Y9//PmfP/z9vz/8//8//P//P/j//x/w//8P8P//H/D//x/w//8P4P//B+D//wfg//8HAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "flame": "AAAAAABgAAAA4AAAAOABAADgAwAAwAcAAMAPAADAHwAA4B8AAPAfAADwnwAA+N8AAP/PAQD/xwOA/88DwP//A+D//wfg//8P4P//D/D//w/w//8P8P//D/D//wfg//8HwP//A8B//wGAP/wAAD9+AAA8PgAAOB4AADAMAAAAAAA=",
+}
+
+_GUILD_TEMPLATES: list[tuple[int, str, list[list[int]], float, float]] | None = None
+
+
+def _guild_templates() -> list[tuple[int, str, list[list[int]], float, float]]:
+    global _GUILD_TEMPLATES
+    if _GUILD_TEMPLATES is not None:
+        return _GUILD_TEMPLATES
+    out = []
+    for idx, name in enumerate(GUILD_SYMBOLS):
+        raw = base64.b64decode(GUILD_SYMBOL_BITS[name])
+        mask = [[(raw[(y * 32 + x) // 8] >> ((y * 32 + x) % 8)) & 1
+                 for x in range(32)] for y in range(32)]
+        xs = [x for y in range(32) for x in range(32) if mask[y][x]]
+        ys = [y for y in range(32) for x in range(32) if mask[y][x]]
+        w = max(xs) - min(xs) + 1
+        h = max(ys) - min(ys) + 1
+        fill = sum(map(sum, mask)) / (w * h) if w * h else 0.0
+        out.append((idx, name, mask, fill, w / h if h else 0.0))
+    _GUILD_TEMPLATES = out
+    return out
+
+
+def guild_classify_slide(slide: dict[str, Any]) -> tuple[int | None, float]:
+    """把一条封印线索的 4 帧合成图（逐像素取最大值）识别成符号下标。"""
+    frames = slide.get("frames") or []
+    maxpix = [0] * 1024
+    for fr in frames:
+        try:
+            raw = base64.b64decode(str(fr))
+        except Exception:
+            continue
+        if len(raw) != 1024:
+            continue
+        for i, b in enumerate(raw):
+            if b > maxpix[i]:
+                maxpix[i] = b
+    if not any(maxpix):
+        return None, 0.0
+    mask = [[1 if maxpix[y * 32 + x] > 50 else 0 for x in range(32)] for y in range(32)]
+    xs = [x for y in range(32) for x in range(32) if mask[y][x]]
+    ys = [y for y in range(32) for x in range(32) if mask[y][x]]
+    if not xs:
+        return None, 0.0
+    w = max(xs) - min(xs) + 1
+    h = max(ys) - min(ys) + 1
+    clue_fill = sum(map(sum, mask)) / (w * h)
+    clue_aspect = w / h if h else 0.0
+    best_idx: int | None = None
+    best_score = -9.0
+    second = -9.0
+    for idx, _name, tm, tfill, taspect in _guild_templates():
+        inter = sa = sb = 0
+        for y in range(32):
+            row = mask[y]
+            trow = tm[y]
+            for x in range(32):
+                av = row[x]
+                bv = trow[x]
+                sa += av
+                sb += bv
+                if av and bv:
+                    inter += 1
+        dice = 2.0 * inter / (sa + sb) if (sa + sb) else 0.0
+        score = dice - 0.8 * abs(clue_fill - tfill) - 0.15 * abs(clue_aspect - taspect)
+        if score > best_score:
+            second = best_score
+            best_score = score
+            best_idx = idx
+        elif score > second:
+            second = score
+    return best_idx, best_score - second
+
+
+def guild_solve_seal(challenge: dict[str, Any]) -> tuple[list[int] | None, float]:
+    """解 Guild Seal：按线索给出的戒指编号映射到符号下标数组。"""
+    slides = challenge.get("slides") or []
+    if not slides:
+        return None, 0.0
+    rings = [int(s.get("ring", 0)) for s in slides if isinstance(s, dict)]
+    if not rings:
+        return None, 0.0
+    answer = [0] * (max(rings) + 1)
+    min_margin = 9.0
+    for slide in slides:
+        idx, margin = guild_classify_slide(slide)
+        if idx is None:
+            return None, 0.0
+        answer[int(slide.get("ring", 0))] = idx
+        min_margin = min(min_margin, margin)
+    return answer, min_margin
+
+
+def bridge_service(bridge: Bridge, path: str, method: str, args: list[Any] | None = None,
+                   with_state: bool = True) -> Any:
+    """借用 bridge 的 _call_service 调游戏里的静态服务脚本（如 guild_service）。"""
+    resp = bridge.call("callnode", path="/root/LiveSyncBridge", method="_call_service",
+                       args=[path, {"method": method, "args": args or []}, with_state])
+    outer = resp.get("result")
+    if isinstance(outer, dict) and outer.get("ok"):
+        return outer.get("result")
+    return None
+
+
 # ------------------------------------------------------------- automation
 
 class Automation:
@@ -741,6 +861,8 @@ class Automation:
         self.bench_proc = None
         self._bench_fh = None
         self.last_bench_check = 0.0
+        self.last_guild_check = 0.0
+        self.last_guild_claim = 0.0
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -902,6 +1024,7 @@ class Automation:
             if rules.get("auto_museum_upgrade"):
                 self.tick_museum_upgrade(bridge, rules)
             self.tick_salvage(bridge, rules, status)
+            self.tick_guild(bridge, rules)
             STATE["bag"] = bridge.call("bag").get("items", [])
         except BridgeError as exc:
             STATE["connected"] = False
@@ -1075,6 +1198,78 @@ class Automation:
         else:
             log_line(f"仓库装备切换未生效（{res.get('error') or '服务器未确认'}）")
         return True
+
+    def tick_guild(self, bridge: Bridge, rules: dict[str, Any]) -> None:
+        """公会契约自动领取；遇到 Guild Seal 验证时自动识别符号并提交。"""
+        if not rules.get("auto_guild_claim", True):
+            return
+        now = time.time()
+        if now - self.last_guild_check < 15:
+            return
+        self.last_guild_check = now
+        try:
+            chall = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
+        except BridgeError:
+            return
+        if isinstance(chall, dict) and chall.get("kind") == "seal" and chall.get("slides"):
+            retry = float(chall.get("retry_at") or 0)
+            if retry and now < retry:
+                return
+            answer, margin = guild_solve_seal(chall)
+            if answer is None or margin < 0.04:
+                log_line("公会封印验证线索识别把握不足，暂不自动提交")
+                return
+            names = [GUILD_SYMBOLS[i] if 0 <= i < len(GUILD_SYMBOLS) else str(i) for i in answer]
+            try:
+                bridge_service(bridge, "res://hero/guild_service.gd", "verify",
+                               [str(chall.get("id") or ""), answer])
+            except BridgeError as exc:
+                log_line(f"公会封印验证提交失败：{exc}")
+                return
+            log_line(f"自动解公会封印验证：提交答案 {answer}（{'/'.join(names)}，置信差 {margin:.2f}）")
+            time.sleep(2.0)
+            try:
+                left = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
+            except BridgeError:
+                left = None
+            if isinstance(left, dict) and left.get("id"):
+                fails = int(left.get("failed_attempts") or 0)
+                log_line(f"公会封印验证未通过（已失败 {fails}/3 次）")
+            else:
+                log_line("公会封印验证通过")
+            return
+        if now - self.last_guild_claim < 10:
+            return
+        try:
+            gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+        except BridgeError:
+            return
+        for entry in gp.get("active") or []:
+            if not isinstance(entry, dict):
+                continue
+            uid = str(entry.get("uid") or "")
+            mid = str(entry.get("id") or "")
+            if not uid or not mid:
+                continue
+            try:
+                mission = bridge_service(bridge, "res://hero/guild_catalog.gd", "mission",
+                                         [mid], False)
+            except BridgeError:
+                continue
+            if not isinstance(mission, dict):
+                continue
+            target = float(mission.get("target") or 0)
+            progress = float(entry.get("progress") or 0)
+            if target <= 0 or progress < target:
+                continue
+            self.last_guild_claim = now
+            try:
+                bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
+                log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），自动领取")
+            except BridgeError as exc:
+                log_line(f"公会契约领取失败：{exc}")
+            time.sleep(1.8)
+            return
 
     def _shop(self, bridge: Bridge) -> str:
         """商店节点路径（缓存；场景重载后节点名可能变化，这里会重新查找）。"""
@@ -2662,6 +2857,71 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
         bridge.close()
 
 
+def cmd_guild_claim(args: argparse.Namespace) -> int:
+    """立即检查并领取已完成的公会契约；遇到 Guild Seal 自动解出并提交。"""
+    rules = load_rules()
+    bridge = open_bridge(rules)
+    try:
+        for _ in range(8):
+            v = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
+            if isinstance(v, dict) and v.get("kind") == "seal" and v.get("slides"):
+                ans, margin = guild_solve_seal(v)
+                if ans is None:
+                    print("公会封印验证线索无法识别。")
+                    return 1
+                names = [GUILD_SYMBOLS[i] if 0 <= i < len(GUILD_SYMBOLS) else str(i)
+                         for i in ans]
+                print(f"公会封印验证：答案 {ans}（{'/'.join(names)}），置信差 {margin:.2f}")
+                if margin < 0.04:
+                    print("识别把握不足，未提交（避免浪费尝试次数）。")
+                    return 1
+                if args.dry_run:
+                    return 0
+                bridge_service(bridge, "res://hero/guild_service.gd", "verify",
+                               [str(v.get("id") or ""), ans])
+                time.sleep(2.0)
+                left = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
+                if isinstance(left, dict) and left.get("id"):
+                    print(f"验证未通过（失败 {int(left.get('failed_attempts') or 0)}/3）。")
+                else:
+                    print("验证通过。")
+                continue
+            try:
+                gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+            except BridgeError:
+                break
+            target_entry = None
+            for entry in gp.get("active") or []:
+                if not isinstance(entry, dict):
+                    continue
+                uid = str(entry.get("uid") or "")
+                mid = str(entry.get("id") or "")
+                if not uid or not mid:
+                    continue
+                mission = bridge_service(bridge, "res://hero/guild_catalog.gd", "mission",
+                                         [mid], False)
+                if not isinstance(mission, dict):
+                    continue
+                target = float(mission.get("target") or 0)
+                progress = float(entry.get("progress") or 0)
+                if target > 0 and progress >= target:
+                    target_entry = (uid, mid, progress, target)
+                    break
+            if target_entry is None:
+                print("没有可领取的已完成公会契约。")
+                break
+            uid, mid, progress, target = target_entry
+            print(f"契约 {mid} 已完成 {progress:.0f}/{target:.0f}")
+            if args.dry_run:
+                break
+            bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
+            print("已请求领取。")
+            time.sleep(3.5)       # 服务器响应可能要 2~4 秒
+        return 0
+    finally:
+        bridge.close()
+
+
 def cmd_storage_clean(args: argparse.Namespace) -> int:
     """腾仓库：把低稀有度装备取出来分解。
 
@@ -2967,6 +3227,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_xp.add_argument("--seconds", type=float, default=25.0, help="每关采样秒数（默认 25）")
     p_xp.add_argument("--apply", action="store_true", help="把最优关卡设为锁定挂机关（lock_stage）")
     p_xp.set_defaults(func=cmd_xp_bench)
+
+    p_guild = sub.add_parser("guild-claim", help="领取已完成的公会契约，自动解 Guild Seal 验证")
+    p_guild.add_argument("--dry-run", action="store_true", help="只检查与解验证，不提交")
+    p_guild.set_defaults(func=cmd_guild_claim)
     sub.add_parser("doctor", help="环境自检：新机器先跑这个").set_defaults(func=cmd_doctor)
     return parser
 
