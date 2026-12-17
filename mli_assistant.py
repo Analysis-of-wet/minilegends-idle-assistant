@@ -825,7 +825,9 @@ class Automation:
                 if not self._paused_notice:
                     self._paused_notice = True
                     log_line("已暂停（游戏内按 F7 可继续）；角色回城待命")
-                    bridge.call("home")
+                    # 自动经验关重测子进程会自己控制回城/切关，别和它抢
+                    if self.bench_proc is None:
+                        bridge.call("home")
                 return
             if self._paused_notice:
                 self._paused_notice = False
