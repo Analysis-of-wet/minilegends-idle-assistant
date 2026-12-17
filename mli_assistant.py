@@ -93,6 +93,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "push_retry_minutes": 120,     # 回退挂机后多久再试推图（默认 2 小时）
     "push_retry_power_gain": 0.03, # 战力涨这么多就提前再试（3%）
     "lock_stage": 0,         # >0 时锁定刷这一关
+    "xp_farm_stage": 0,      # >0 时冷却期/挂机改刷这一关（xp-bench 选出）；0=最高已通关
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
 }
@@ -916,6 +917,11 @@ class Automation:
             log_line("已开启游戏自带的「阵亡后重复已通关关卡」")
 
         safe = max(1, cleared)            # the stage we farm
+        xp_stage = int(rules.get("xp_farm_stage", 0) or 0)
+        if 0 < xp_stage <= cleared:
+            farm = xp_stage               # xp-bench 选出的高效率刷经验关
+        else:
+            farm = safe
         frontier = cleared + 1             # the stage we push to
 
         # ---- 首领巡回优先（有可打的巡回就先打巡回）
@@ -966,19 +972,21 @@ class Automation:
             self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
             save_push_retry(self.next_push_at)
             bridge.call("auto", auto_advance=False, auto_repeat=True)
-            bridge.call("start_stage", stage=safe)
-            log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {safe} 挂机，"
+            bridge.call("start_stage", stage=farm)
+            log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {farm} 挂机，"
                      f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
             return
 
         # Where do we want to be?  After a defeat we stay on the safe stage
         # until the retry window is over; otherwise we push the frontier.
-        if self.lock_stage:
-            target = self.lock_stage
+        lock_stage = int(rules.get("lock_stage", 0) or 0)
+        if lock_stage:
+            target = lock_stage
         elif now < self.next_push_at:
-            # 冷却期内留在安全关。这里不能要求 defeats > 0：卡关（打不动但
+            # 冷却期内留在挂机关（默认最高已通关；设了 xp_farm_stage 就刷
+            # 经验效率最高的关）。这里不能要求 defeats > 0：卡关（打不动但
             # 没死）时阵亡数是 0，那样刚退回去下一轮又会被推回瓶颈关。
-            target = safe
+            target = farm
         else:
             target = frontier
 
@@ -994,13 +1002,13 @@ class Automation:
                     stall = float(rules.get("push_stall_minutes", 3)) * 60.0
                     if self._last_defeated_at and now - self._last_defeated_at > stall:
                         minutes = int(stall // 60)
-                        log_line(f"关卡 {target} 已有 {minutes} 分钟打不动任何怪 -> 退回 {safe} 挂机")
+                        log_line(f"关卡 {target} 已有 {minutes} 分钟打不动任何怪 -> 退回 {farm} 挂机")
                         self._last_defeated = -1
                         self._last_defeated_at = now
                         self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
                         save_push_retry(self.next_push_at)
                         bridge.call("auto", auto_advance=False, auto_repeat=True)
-                        bridge.call("start_stage", stage=safe)
+                        bridge.call("start_stage", stage=farm)
                         return
 
         # 已经在打目标关就别动。除了 active_level，还要看 run_stage：
@@ -2195,6 +2203,181 @@ def cmd_sell_common(args: argparse.Namespace) -> int:
         bridge.close()
 
 
+def _bench_go_town(bridge: Bridge, timeout: float = 12.0) -> bool:
+    try:
+        bridge.call("home")
+    except BridgeError:
+        return False
+    end = time.time() + timeout
+    while time.time() < end:
+        time.sleep(0.6)
+        try:
+            if bridge.call("call", method="constellation_in_town").get("result") is True:
+                time.sleep(1.0)
+                return True
+        except BridgeError:
+            pass
+    return False
+
+
+def _bench_hero_xp(bridge: Bridge) -> tuple[int, int]:
+    lvl = int(bridge.call("node", path="/root/HeroState", prop="level").get("value") or 1)
+    exp = int(bridge.call("node", path="/root/HeroState", prop="experience").get("value") or 0)
+    return lvl, exp
+
+
+def _bench_one_stage(bridge: Bridge, stage: int, seconds: float) -> dict[str, Any]:
+    ok = False
+    for _ in range(2):
+        try:
+            bridge.call("start_stage", stage=stage)
+        except BridgeError as exc:
+            return {"stage": stage, "error": str(exc)}
+        t0 = time.time()
+        while time.time() - t0 < 14.0:
+            st = bridge.call("stage")
+            if int(st.get("active_level") or 0) == stage and st.get("running"):
+                ok = True
+                break
+            time.sleep(0.6)
+        if ok:
+            break
+        _bench_go_town(bridge)
+        time.sleep(0.8)
+    if not ok:
+        return {"stage": stage, "error": "进不去（首领关/条件不足）"}
+    time.sleep(2.0)
+    lvl0, exp0 = _bench_hero_xp(bridge)
+    defeats0 = int(bridge.call("stage").get("defeats") or 0)
+    t_start = time.time()
+    deaths = 0
+    while True:
+        left = seconds - (time.time() - t_start)
+        if left <= 0:
+            break
+        time.sleep(min(2.0, left))
+        st = bridge.call("stage")
+        deaths = int(st.get("defeats") or 0) - defeats0
+        if deaths > 0:
+            break
+    elapsed = max(0.5, time.time() - t_start)
+    lvl1, exp1 = _bench_hero_xp(bridge)
+    if lvl1 == lvl0:
+        xp = exp1 - exp0
+    else:
+        need = int(bridge.call("call", method="required_experience_for_level",
+                               args=[lvl0, 0]).get("result") or 0)
+        xp = max(0, need - exp0) + exp1
+    journal = bridge.call("node", path="/root/HeroState",
+                          prop="stage_experience_journal").get("value") or {}
+    kills = sum(int(r.get("count") or 0) for r in (journal.get("rows") or []))
+    _bench_go_town(bridge)
+    return {"stage": stage, "elapsed": elapsed, "xp": xp,
+            "xp_per_hour": xp / elapsed * 3600.0,
+            "kills": kills, "deaths": deaths, "level": lvl0, "exp": exp0}
+
+
+def cmd_xp_bench(args: argparse.Namespace) -> int:
+    """实测各关卡的每小时经验，找出当前等级/战力下最适合刷经验的关卡。"""
+    import urllib.request
+    rules = load_rules()
+    bridge = open_bridge(rules)
+    prev_paused = True
+    try:
+        ctl = bridge.call("control")
+        prev_paused = bool(ctl.get("paused"))
+        stg = bridge.call("stage")
+        highest = int(stg.get("highest_cleared") or 0)
+        status = bridge.call("status")
+        level = int(status.get("level") or 1)
+        lvl, exp = _bench_hero_xp(bridge)
+        level = lvl
+        need = int(bridge.call("call", method="required_experience_for_level",
+                               args=[level, 0]).get("result") or 0) - exp
+
+        if args.stages:
+            stages: list[int] = []
+            for tok in re.split(r"[\s,]+", str(args.stages).strip()):
+                if tok.isdigit() and int(tok) not in stages:
+                    stages.append(int(tok))
+        else:
+            stages = []
+            for off in (0, 3, 7, 11, 15, 19, 23):
+                s = highest - off
+                if s >= 1 and s not in stages:
+                    stages.append(s)
+        seconds = max(5.0, float(args.seconds))
+        print(f"角色 {level} 级，最高通关 {highest} 关；每个候选采样 {seconds:.0f} 秒。")
+        if need > 0:
+            print(f"升到 {level + 1} 级还差 {need} 经验。")
+        bridge.call("control", paused=True)
+        time.sleep(0.8)
+
+        results: list[dict[str, Any]] = []
+        for stage in stages:
+            if stage > highest and highest > 0:
+                print(f"  关卡 {stage}: 还没通关，跳过")
+                continue
+            try:
+                caption = str(bridge.call("call", method="boss_stage_caption",
+                                          args=[stage]).get("result") or "")
+            except BridgeError:
+                caption = ""
+            if caption:
+                print(f"  关卡 {stage}: 首领关（{caption.split(' · ')[0]}），跳过", flush=True)
+                continue
+            _bench_go_town(bridge)
+            row = _bench_one_stage(bridge, stage, seconds)
+            if "error" in row:
+                print(f"  关卡 {stage}: {row['error']}", flush=True)
+                continue
+            results.append(row)
+            print(f"  关卡 {stage}: {row['xp']} 经验 / {row['elapsed']:.0f} 秒 "
+                  f"= {row['xp_per_hour']:.0f} 经验/小时"
+                  f"（击杀 {row['kills']}，阵亡 {row['deaths']}）", flush=True)
+
+        results = [r for r in results if r.get("deaths", 1) == 0 and r.get("xp", 0) > 0]
+        results.sort(key=lambda r: r["xp_per_hour"], reverse=True)
+        print()
+        if not results:
+            print("没有测到有效数据。")
+            return 1
+        print("排名  关卡   经验/小时   击杀   状态")
+        for i, r in enumerate(results, 1):
+            print(f"  {i:>2}  {r['stage']:>4}  {r['xp_per_hour']:>10.0f}  {r['kills']:>5}   安全")
+        best = int(results[0]["stage"])
+        if need > 0:
+            for r in results[:3]:
+                print(f"  关卡 {r['stage']} 升到 {level + 1} 级预计需要 "
+                      f"{need / r['xp_per_hour']:.2f} 小时")
+        print(f"\n最适合刷经验的关卡：{best}")
+
+        if args.apply:
+            applied = False
+            try:
+                payload = json.dumps({"action": "save",
+                                      "rules": {"xp_farm_stage": best}}).encode("utf-8")
+                req = urllib.request.Request("http://127.0.0.1:8767/api/rules", data=payload,
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=5).read()
+                applied = True
+            except Exception:
+                pass
+            if not applied:
+                rules["xp_farm_stage"] = best
+                save_rules(rules)
+            print(f"已把冷却期挂机关设为 {best}（xp_farm_stage={best}）；"
+                  "仍会按周期去试推下一关，其它时间刷这关经验。")
+        return 0
+    finally:
+        try:
+            if not prev_paused:
+                bridge.call("control", paused=False)
+        except BridgeError:
+            pass
+        bridge.close()
+
+
 def cmd_storage_clean(args: argparse.Namespace) -> int:
     """腾仓库：把低稀有度装备取出来分解。
 
@@ -2494,6 +2677,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sell.add_argument("--dry-run", action="store_true", help="只列出，不实际卖出")
     p_sell.add_argument("--resume", action="store_true", help="结束后恢复自动化")
     p_sell.set_defaults(func=cmd_sell_common)
+
+    p_xp = sub.add_parser("xp-bench", help="实测各关每小时经验，选出当前最划算的刷经验关")
+    p_xp.add_argument("--stages", default="", help="候选关卡，逗号分隔；默认按最高通关自动挑 7 档")
+    p_xp.add_argument("--seconds", type=float, default=25.0, help="每关采样秒数（默认 25）")
+    p_xp.add_argument("--apply", action="store_true", help="把最优关卡设为锁定挂机关（lock_stage）")
+    p_xp.set_defaults(func=cmd_xp_bench)
     sub.add_parser("doctor", help="环境自检：新机器先跑这个").set_defaults(func=cmd_doctor)
     return parser
 
