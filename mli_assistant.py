@@ -1255,8 +1255,13 @@ class Automation:
             if not uid or not mid:
                 continue
             try:
-                mission = bridge_service(bridge, "res://hero/guild_catalog.gd", "mission",
-                                         [mid], False)
+                # resolved(entry) 会把任务模板里的关卡/种族替换成服务器为这个角色
+                # 实际分配的 assigned_stage；直接用模板的 mission(id) 是错的
+                mission = bridge_service(bridge, "res://hero/guild_catalog.gd", "resolved",
+                                         [entry], False)
+                if not isinstance(mission, dict) or not mission:
+                    mission = bridge_service(bridge, "res://hero/guild_catalog.gd", "mission",
+                                             [mid], False)
             except BridgeError:
                 continue
             if not isinstance(mission, dict):
@@ -1285,7 +1290,8 @@ class Automation:
                 # 首领关普通 explore 进不去，交给首领巡回流程；这里只选普通关卡
                 if can and not cap:
                     task_stage = stage
-                    task_note = f"{mid} {progress:.0f}/{target:.0f}"
+                    species = str(mission.get("species") or "")
+                    task_note = f"{mid} 关卡{stage} {species} {progress:.0f}/{target:.0f}"
         if rules.get("auto_guild_task", True) and task_stage != self.guild_task_stage:
             if task_stage:
                 log_line(f"公会任务：自动前往关卡 {task_stage} 完成击杀任务（{task_note}）")
