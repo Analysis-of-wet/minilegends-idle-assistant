@@ -89,6 +89,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "museum_upgrade_max_stones": 60,    # 每轮强化预算（石头）
     "museum_upgrade_max_items": 1,      # 每轮最多强化几个展品
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
+    "equip_smart": True,     # 战力略降但实际输出/被动明显更好的装备也自动换
+    "equip_power_tolerance_pct": 0.02,  # 智能换装允许的战力回撤比例（2%）
     "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
     "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
     "sell_interval_seconds": 20,  # 背包里可卖装备的检查间隔
@@ -524,6 +526,144 @@ def storage_gear_upgrades(bridge: Bridge, cache: dict[str, Any] | None = None) -
         out.append({"storage_slot": int(it.get("slot")), "id": iid, "kind": target_slot,
                     "name": str(it.get("name_cn") or it.get("name") or iid),
                     "delta": delta, "total": cmp_res.get("total")})
+    out.sort(key=lambda x: x["delta"], reverse=True)
+    return out
+
+
+def _effective_stats(view: Any) -> dict[str, float]:
+    """把 effective_item_view 里的数值属性提出来，忽略 id/等级等元数据。"""
+    out: dict[str, float] = {}
+    if isinstance(view, dict):
+        skip = {"quantity", "item_level", "required_level", "rarity_rank",
+                "upgrade_level", "forge_attempts"}
+        for k, v in view.items():
+            if k in skip or isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float)):
+                out[str(k)] = float(v)
+    return out
+
+
+def _smart_stat_note(cand: dict[str, float], cur: dict[str, float]) -> str | None:
+    """判断“纸面战力略低、实际效果明显更好”的装备，返回可读的提升摘要。
+
+    条件：单件装备的有效伤害大幅提升，或伤害不降且有明显技能/被动收益。
+    只看战力公式不计入或权重偏低的进攻/实战属性，完全没提升就返回 None。
+    """
+    notes: list[str] = []
+    strong = False
+    cd = float(cand.get("damage", 0.0))
+    ud = float(cur.get("damage", 0.0))
+    if cd > 0.0 and (ud <= 0.0 or cd >= ud * 1.25):
+        strong = True
+        notes.append(f"伤害 {cd:.0f} vs {ud:.0f}（×{cd / ud:.1f}）" if ud > 0 else f"伤害 {cd:.0f}")
+    sk = float(cand.get("skill_damage_bonus", 0.0)) - float(cur.get("skill_damage_bonus", 0.0))
+    if sk >= 0.05:
+        strong = True
+        notes.append(f"技能伤害 +{sk * 100:.1f}%")
+    elif sk >= 0.03 and ud > 0 and cd >= ud * 1.05:
+        strong = True
+        notes.append(f"技能伤害 +{sk * 100:.1f}%")
+    for key, label, floor in (
+        ("status_effect_reduction", "异常减免", 0.04),
+        ("movement_speed", "移速", 0.03),
+        ("critical_chance", "暴击率", 0.03),
+        ("critical_damage", "暴击伤害", 0.05),
+        ("attack_speed_bonus", "攻速", 0.05),
+        ("armor_penetration", "破甲", 20.0),
+    ):
+        diff = float(cand.get(key, 0.0)) - float(cur.get(key, 0.0))
+        if diff >= floor:
+            notes.append(f"{label} +{diff * 100:.1f}%" if key != "armor_penetration" else f"{label} +{diff:.0f}")
+    if not strong:
+        return None
+    return "，".join(notes)
+
+
+def smart_bag_upgrades(bridge: Bridge, rules: dict[str, Any]) -> list[dict[str, Any]]:
+    """背包里战力评分略低、但实际进攻/被动效果明显更强的可换装备。"""
+    tolerance = float(rules.get("equip_power_tolerance_pct", 0.02))
+    bag = bridge.call("bag").get("items") or []
+    trade = bridge.call("trade").get("items") or []
+    protected: set[int] = set()
+    for row in trade:
+        if row.get("tradeable"):
+            try:
+                protected.add(int(row.get("slot")))
+            except (TypeError, ValueError):
+                pass
+    st = bridge.call("status")
+    power = float(st.get("power") or 0.0)
+    inst = bridge.call("node", path="/root/HeroState", prop="item_instances").get("value") or {}
+    equipment = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+    hero = bridge.call("node", path="/root/HeroState", prop="character").get("value") or {}
+    hero_cls = str(hero.get("class") or "")
+    ctx = bridge.call("call", method="combat_power_context").get("result") or {}
+    cur_stats_cache: dict[str, dict[str, float]] = {}
+    out: list[dict[str, Any]] = []
+    for item in bag:
+        kind0 = str(item.get("kind") or "")
+        if kind0 in NOT_EQUIPMENT_KINDS:
+            continue
+        try:
+            slot_index = int(item.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        if slot_index in protected or item.get("locked"):
+            continue
+        iid = str(item.get("id") or "")
+        raw = inst.get(iid)
+        if not isinstance(raw, dict):
+            continue
+        if bool(raw.get("sealed")) or not bool(raw.get("revealed", True)):
+            continue
+        if bool(raw.get("marketable")) or bool(raw.get("tradeable")):
+            continue
+        req_cls = str(raw.get("required_class") or "")
+        if req_cls and req_cls != hero_cls:
+            continue
+        try:
+            if not bool(bridge.call("call", method="meets_equipment_level",
+                                    args=[int(raw.get("required_level", 0) or 0)]).get("result")):
+                continue
+        except BridgeError:
+            continue
+        target_slot = str(raw.get("slot") or kind0)
+        if target_slot == "" or target_slot == "material":
+            continue
+        cur_id = str(equipment.get(target_slot, ""))
+        if cur_id == iid or cur_id == "":
+            continue                  # 空槽交给 bridge 的正常换装流程
+        cur_raw = inst.get(cur_id)
+        if not isinstance(cur_raw, dict):
+            continue
+        if target_slot not in BASE_EQUIP_SLOTS:
+            try:
+                if not bool(bridge.call("call", method="can_equip_accessory",
+                                        args=[raw, target_slot]).get("result")):
+                    continue
+            except BridgeError:
+                continue
+        if target_slot not in cur_stats_cache:
+            cur_view = bridge.call("call", method="effective_item_view", args=[cur_raw]).get("result")
+            cur_stats_cache[target_slot] = _effective_stats(cur_view)
+        cur_stats = cur_stats_cache[target_slot]
+        view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
+        cand_stats = _effective_stats(view)
+        note = _smart_stat_note(cand_stats, cur_stats)
+        if note is None:
+            continue
+        cmp_res = bridge.call("call", method="combat_power_comparison", args=[view, ctx]).get("result")
+        delta = float((cmp_res or {}).get("delta", 0) or 0) if isinstance(cmp_res, dict) else 0.0
+        if delta > 0:
+            continue                  # 正常正收益由 bridge gear 处理
+        if delta < -abs(tolerance) * max(1.0, power):
+            continue                  # 战力掉太多不换
+        out.append({
+            "slot": slot_index, "id": iid, "kind": target_slot,
+            "name": str(item.get("name_cn") or item.get("name") or iid),
+            "equipped_id": cur_id, "delta": delta, "note": note,
+        })
     out.sort(key=lambda x: x["delta"], reverse=True)
     return out
 
@@ -1566,17 +1706,31 @@ class Automation:
         if now - self.last_equip < 30:
             return                      # do not spam the equip flow
         picks = gear_suggestions(STATE["gear"], float(rules.get("equip_min_gain", 0.0)))
-        if not picks:
+        if picks:
+            self.last_equip = now
+            for pick in picks:
+                res = bridge.call("equip", index=pick["index"], kind=pick["kind"])
+                if res.get("ok"):
+                    log_line(
+                        f"自动装备 {pick['kind']}: {pick['equipped_id']}({pick['equipped_power']:.0f})"
+                        f" -> {pick['id']}({pick['power']:.0f}, +{pick['gain']:.0f})")
+                else:
+                    log_line(f"自动装备 {pick['kind']} 失败：{res.get('error')}")
+            return
+        if not rules.get("equip_smart", True):
             return
         self.last_equip = now
-        for pick in picks:
-            res = bridge.call("equip", index=pick["index"], kind=pick["kind"])
+        try:
+            smart = smart_bag_upgrades(bridge, rules)
+        except BridgeError:
+            return
+        for cand in smart:
+            res = bridge.call("equip", index=cand["slot"], kind=cand["kind"])
             if res.get("ok"):
-                log_line(
-                    f"自动装备 {pick['kind']}: {pick['equipped_id']}({pick['equipped_power']:.0f})"
-                    f" -> {pick['id']}({pick['power']:.0f}, +{pick['gain']:.0f})")
+                log_line(f"智能换装 {cand['kind']}: {cand['equipped_id']} -> {cand['id']}"
+                         f"（{cand['name']}，战力 {cand['delta']:+.0f}；{cand['note']}）")
             else:
-                log_line(f"自动装备 {pick['kind']} 失败：{res.get('error')}")
+                log_line(f"智能换装 {cand['kind']} 失败：{res.get('error')}")
 
     def refresh_museum(self, bridge: Bridge) -> None:
         """Read-only museum snapshot so the panel always has numbers.
