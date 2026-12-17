@@ -737,6 +737,7 @@ class Automation:
         self.last_storage_equip = 0.0
         self._storage_cmp_cache: dict[str, Any] = {}
         self._storage_equip_logged = ""
+        self._storage_equip_trip = False
         self.bench_proc = None
         self._bench_fh = None
         self.last_bench_check = 0.0
@@ -1018,15 +1019,18 @@ class Automation:
     def tick_equip_storage(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """仓库里有更好装备时回城取出并换上；返回 True 表示这轮先别开局。"""
         now = time.time()
-        if now - self.last_storage_equip < float(rules.get("storage_equip_interval_seconds", 60)):
+        interval = float(rules.get("storage_equip_interval_seconds", 60))
+        if not self._storage_equip_trip and now - self.last_storage_equip < interval:
             return False
-        self.last_storage_equip = now
+        if not self._storage_equip_trip:
+            self.last_storage_equip = now
         try:
             upgrades = storage_gear_upgrades(bridge, self._storage_cmp_cache)
         except BridgeError:
             return False
         if not upgrades:
             self._storage_equip_logged = ""
+            self._storage_equip_trip = False
             return False
         best = upgrades[0]
         try:
@@ -1034,11 +1038,13 @@ class Automation:
         except BridgeError:
             return False
         if not town:
-            if self._storage_equip_logged != best["id"]:
+            if not self._storage_equip_trip:
+                self._storage_equip_trip = True
                 self._storage_equip_logged = best["id"]
                 log_line(f"仓库发现提升装备 {best['name']}（+{best['delta']:.0f} 战力），回城取出换上")
-            bridge.call("home")
-            return True
+                bridge.call("home")
+            return True                  # 回城路上每轮都挡住推图，直到取出来换上
+        self._storage_equip_trip = False
         status = bridge.call("status")
         free = int(status.get("bag_cap", 50)) - int(status.get("bag_used", 0))
         if free <= 0:
