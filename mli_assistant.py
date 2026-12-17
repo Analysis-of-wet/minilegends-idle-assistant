@@ -78,6 +78,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto": True,
     "auto_enter": True,      # 角色未加载时自动点游戏自己的「进入世界」
     "auto_equip": True,      # 自动换上战斗力更高的装备
+    "auto_equip_storage": True,   # 仓库里（背包满时掉落溢出）有更好的装备也取出来换
+    "storage_equip_interval_seconds": 60,  # 扫描仓库装备的间隔
     "auto_museum": False,    # 自动点亮（当前游戏版本服务端未落地，默认关）
     "auto_museum_upgrade": False,  # 自动强化到门槛再点亮（要花钱，默认关）
     "museum_upgrade_max_gold": 50000,   # 每轮强化预算（金币）
@@ -94,6 +96,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "push_retry_power_gain": 0.03, # 战力涨这么多就提前再试（3%）
     "lock_stage": 0,         # >0 时锁定刷这一关
     "xp_farm_stage": 0,      # >0 时冷却期/挂机改刷这一关（xp-bench 选出）；0=最高已通关
+    "auto_xp_bench": False,  # 等级/战力明显变化后自动重跑 xp-bench 并应用最优关
+    "xp_bench_seconds": 20,  # 自动重测时每关采样秒数
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
 }
@@ -182,6 +186,18 @@ def save_rules(rules: dict[str, Any]) -> None:
     path = rules_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def xp_bench_meta_file() -> Path:
+    return runtime_dir() / "xp_bench_meta.json"
+
+
+def load_xp_bench_meta() -> dict[str, Any]:
+    try:
+        data = json.loads(xp_bench_meta_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
 
 
 def push_retry_file() -> Path:
@@ -441,6 +457,99 @@ def pick_candidates(candidates: list[dict[str, Any]], cap: str, limit: int,
 
 # 材料 / 消耗品不是装备，不算在“普通装备”里（普通锻造石之类不能卖商店）
 NOT_EQUIPMENT_KINDS = {"", "material", "quest", "potion", "buff"}
+BASE_EQUIP_SLOTS = {"weapon", "helmet", "chest", "pants", "boots", "offhand"}
+
+
+def storage_gear_upgrades(bridge: Bridge, cache: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """仓库里可以提升当前战力的装备（按提升量降序）。
+
+    背包满时游戏会把新掉落直接放进仓库，所以仓库也要参与换装判断。
+    用游戏自己的 meets_equipment_level / combat_power_comparison 判定；
+    比较结果按「等级+战力+当前装备+装备自身等级/强化」缓存，避免重复调用。
+    """
+    items = bridge.call("storage").get("items") or []
+    gear = [it for it in items
+            if str(it.get("kind") or "") not in NOT_EQUIPMENT_KINDS and not it.get("locked")]
+    if not gear:
+        return []
+    inst = bridge.call("node", path="/root/HeroState", prop="item_instances").get("value") or {}
+    st = bridge.call("status")
+    level = int(st.get("level") or 1)
+    power = float(st.get("power") or 0.0)
+    equipment = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+    hero = bridge.call("node", path="/root/HeroState", prop="character").get("value") or {}
+    hero_cls = str(hero.get("class") or "")
+    ctx = bridge.call("call", method="combat_power_context").get("result") or {}
+    sig = (level, round(power), tuple(sorted((str(k), str(v)) for k, v in equipment.items())))
+    out: list[dict[str, Any]] = []
+    for it in gear:
+        iid = str(it.get("id") or "")
+        raw = inst.get(iid)
+        if not isinstance(raw, dict):
+            continue
+        if bool(raw.get("marketable")) or bool(raw.get("tradeable")):
+            continue
+        req_cls = str(raw.get("required_class") or "")
+        if req_cls and req_cls != hero_cls:
+            continue
+        if not bool(bridge.call("call", method="meets_equipment_level",
+                                args=[int(raw.get("required_level", 0) or 0)]).get("result")):
+            continue
+        key = (sig, str(raw.get("required_level")), str(raw.get("upgrade_level")),
+               str(raw.get("forge_level")))
+        cached = cache.get(iid) if cache is not None else None
+        if cached and cached.get("key") == key:
+            cmp_res = cached.get("cmp")
+        else:
+            view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
+            cmp_res = bridge.call("call", method="combat_power_comparison",
+                                  args=[view, ctx]).get("result")
+            if cache is not None:
+                cache[iid] = {"key": key, "cmp": cmp_res if isinstance(cmp_res, dict) else {}}
+        if not isinstance(cmp_res, dict) or not cmp_res:
+            continue
+        delta = float(cmp_res.get("delta", 0) or 0)
+        if delta <= 0:
+            continue
+        target_slot = str(cmp_res.get("slot") or raw.get("slot") or it.get("kind") or "")
+        if target_slot == "":
+            continue
+        if target_slot not in BASE_EQUIP_SLOTS:
+            ok = bridge.call("call", method="can_equip_accessory", args=[raw, target_slot]).get("result")
+            if not ok:
+                continue
+        out.append({"storage_slot": int(it.get("slot")), "id": iid, "kind": target_slot,
+                    "name": str(it.get("name_cn") or it.get("name") or iid),
+                    "delta": delta, "total": cmp_res.get("total")})
+    out.sort(key=lambda x: x["delta"], reverse=True)
+    return out
+
+
+def _free_bag_slot(bridge: Bridge) -> bool:
+    """背包满时把一个不重要的物品存进仓库腾一格（优先材料，其次低等级装备）。"""
+    try:
+        bag = bridge.call("bag").get("items") or []
+        mats = [x for x in bag if str(x.get("kind") or "") == "material" and not x.get("locked")]
+        if mats:
+            item = mats[0]
+        else:
+            cands = [x for x in bag
+                     if str(x.get("kind") or "") not in NOT_EQUIPMENT_KINDS
+                     and not x.get("locked") and not x.get("equipped")]
+            if not cands:
+                return False
+            cands.sort(key=lambda x: (int(RARITY_ORDER.get(str(x.get("rarity") or ""), 9)),
+                                      int(x.get("item_level") or 0)))
+            item = cands[0]
+        iid = str(item.get("id"))
+        res = bridge.call("call", method="deposit_item", args=[int(item["slot"]), 0])
+        if res.get("result") is not True:
+            return False
+        time.sleep(0.6)
+        inv = (bridge.call("props").get("props") or {}).get("inventory") or []
+        return iid not in inv
+    except BridgeError:
+        return False
 
 
 def bag_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[str, Any]]:
@@ -625,6 +734,12 @@ class Automation:
         self.last_sell = 0.0
         self.sold_total = 0
         self._shop_path = ""
+        self.last_storage_equip = 0.0
+        self._storage_cmp_cache: dict[str, Any] = {}
+        self._storage_equip_logged = ""
+        self.bench_proc = None
+        self._bench_fh = None
+        self.last_bench_check = 0.0
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -763,10 +878,17 @@ class Automation:
             if dismissed.get("pressed"):
                 log_line(f"已关闭欢迎回来弹窗（{dismissed.get('pressed')}）")
 
+            if self.tick_auto_xp_bench(bridge, rules, status):
+                STATE["bag"] = bridge.call("bag").get("items", [])
+                return
+
             selling_town = False
             if rules.get("auto_sell", True):
                 selling_town = self.tick_sell(bridge, rules)
-            if rules.get("auto_stage") and not selling_town:
+            equipping_town = False
+            if rules.get("auto_equip") and rules.get("auto_equip_storage", True):
+                equipping_town = self.tick_equip_storage(bridge, rules)
+            if rules.get("auto_stage") and not selling_town and not equipping_town:
                 self.tick_stage(bridge, rules)
             if rules.get("auto_equip"):
                 self.tick_equip(bridge, rules)
@@ -805,6 +927,146 @@ class Automation:
                     return int(res.get("value") or 0)
                 break
         return None
+
+    def tick_auto_xp_bench(self, bridge: Bridge, rules: dict[str, Any],
+                           status: dict[str, Any]) -> bool:
+        """等级/战力明显变化后，自动重跑 xp-bench 找当前最优经验关。
+
+        用独立子进程跑 xp-bench（它会自己暂停游戏侧自动化并切换关卡实测），
+        本进程每轮检查子进程是否结束；运行期间返回 True，让主循环别去抢关卡。
+        """
+        if self.bench_proc is not None:
+            rc = self.bench_proc.poll()
+            if rc is None:
+                return True
+            self.bench_proc = None
+            if self._bench_fh is not None:
+                try:
+                    self._bench_fh.close()
+                except OSError:
+                    pass
+                self._bench_fh = None
+            meta = load_xp_bench_meta()
+            best = int(meta.get("best_stage") or 0)
+            if rc == 0 and best > 0 and int(rules.get("xp_farm_stage") or 0) != best:
+                rules["xp_farm_stage"] = best
+                try:
+                    save_rules(rules)
+                except OSError:
+                    pass
+            log_line(f"自动经验关重测完成（退出码 {rc}）：新冷却期刷经验关 = "
+                     f"{rules.get('xp_farm_stage', 0) or '最高已通关'}"
+                     f"（实测 {meta.get('best_stage', '?')} 关，详见 xp_bench_auto.log）")
+            return False
+        if not rules.get("auto_xp_bench"):
+            return False
+        now = time.time()
+        if now - self.last_bench_check < 60:
+            return False
+        self.last_bench_check = now
+        if not status.get("loaded"):
+            return False
+        try:
+            br = bridge.call("boss_route")
+            if br.get("in_route") or (br.get("available") or []):
+                return False
+        except BridgeError:
+            return False
+        level = int(status.get("level") or 1)
+        power = float(status.get("power") or 0.0)
+        meta = load_xp_bench_meta()
+        due = False
+        reason = ""
+        if not meta:
+            due, reason = True, "首次"
+        else:
+            try:
+                if level >= int(meta.get("level", 0) or 0) + 2:
+                    due, reason = True, f"等级 {meta.get('level')}→{level}"
+                elif power >= float(meta.get("power", 0) or 0) * 1.08:
+                    due = True
+                    reason = f"战力 {float(meta.get('power', 0)):.0f}→{power:.0f}"
+                elif now - float(meta.get("at", 0) or 0) > 12 * 3600:
+                    due, reason = True, "超过 12 小时"
+            except (TypeError, ValueError):
+                due, reason = True, "元数据损坏"
+        if not due:
+            return False
+        self._start_xp_bench(reason, rules)
+        return self.bench_proc is not None
+
+    def _start_xp_bench(self, reason: str, rules: dict[str, Any]) -> None:
+        seconds = max(5, int(float(rules.get("xp_bench_seconds", 20))))
+        base = ([sys.executable] if getattr(sys, "frozen", False)
+                else [sys.executable, str(Path(__file__).resolve())])
+        cmd = base + ["xp-bench", "--seconds", str(seconds), "--apply"]
+        try:
+            log_path = runtime_dir() / "xp_bench_auto.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._bench_fh = open(log_path, "ab")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.bench_proc = subprocess.Popen(
+                cmd, stdout=self._bench_fh, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=flags)
+            log_line(f"{reason}：自动重测最优经验关（约 3~4 分钟，详见 xp_bench_auto.log）")
+        except Exception as exc:
+            self.bench_proc = None
+            log_line(f"自动重测经验关启动失败：{exc}")
+
+    def tick_equip_storage(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
+        """仓库里有更好装备时回城取出并换上；返回 True 表示这轮先别开局。"""
+        now = time.time()
+        if now - self.last_storage_equip < float(rules.get("storage_equip_interval_seconds", 60)):
+            return False
+        self.last_storage_equip = now
+        try:
+            upgrades = storage_gear_upgrades(bridge, self._storage_cmp_cache)
+        except BridgeError:
+            return False
+        if not upgrades:
+            self._storage_equip_logged = ""
+            return False
+        best = upgrades[0]
+        try:
+            town = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            return False
+        if not town:
+            if self._storage_equip_logged != best["id"]:
+                self._storage_equip_logged = best["id"]
+                log_line(f"仓库发现提升装备 {best['name']}（+{best['delta']:.0f} 战力），回城取出换上")
+            bridge.call("home")
+            return True
+        status = bridge.call("status")
+        free = int(status.get("bag_cap", 50)) - int(status.get("bag_used", 0))
+        if free <= 0:
+            if not _free_bag_slot(bridge):
+                log_line("背包已满且腾不出格子，暂时无法取仓库里的提升装备")
+                return True
+            time.sleep(0.5)
+        res = bridge.call("call", method="withdraw_item", args=[int(best["storage_slot"])])
+        if res.get("result") is not True:
+            log_line(f"仓库取出失败：{best['name']}（{res.get('error') or '被拒绝'}）")
+            return True
+        if not _wait_in_bag(bridge, best["id"]):
+            log_line("仓库装备取出后不在背包，已停止（避免丢物品）")
+            return True
+        bag = bridge.call("bag").get("items") or []
+        slot = next((int(x["slot"]) for x in bag if x.get("id") == best["id"]), None)
+        if slot is None:
+            return True
+        eq_before = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+        res = bridge.call("equip", index=slot, kind=best["kind"])
+        time.sleep(1.0)
+        eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+        if str(eq_after.get(best["kind"], "")) == best["id"]:
+            log_line(f"仓库自动装备 {best['kind']}: {eq_before.get(best['kind'], '-')} → {best['id']}"
+                     f"（+{best['delta']:.0f}）")
+            self._storage_equip_logged = ""
+            self._storage_cmp_cache.clear()
+        else:
+            log_line(f"仓库装备切换未生效（{res.get('error') or '服务器未确认'}）")
+        return True
 
     def _shop(self, bridge: Bridge) -> str:
         """商店节点路径（缓存；场景重载后节点名可能变化，这里会重新查找）。"""
@@ -2351,6 +2613,20 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
                 print(f"  关卡 {r['stage']} 升到 {level + 1} 级预计需要 "
                       f"{need / r['xp_per_hour']:.2f} 小时")
         print(f"\n最适合刷经验的关卡：{best}")
+        try:
+            final_status = bridge.call("status")
+            meta = {
+                "at": time.time(),
+                "level": int(final_status.get("level") or level),
+                "power": float(final_status.get("power") or 0.0),
+                "best_stage": best,
+                "results": [{"stage": r["stage"], "xp_per_hour": round(r["xp_per_hour"]),
+                             "kills": r["kills"]} for r in results],
+            }
+            xp_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
+            xp_bench_meta_file().write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except (OSError, BridgeError):
+            pass
 
         if args.apply:
             applied = False
