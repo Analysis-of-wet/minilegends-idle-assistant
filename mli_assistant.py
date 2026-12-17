@@ -1005,6 +1005,7 @@ class Automation:
         self.last_guild_check = 0.0
         self.last_guild_claim = 0.0
         self.guild_task_stage = 0
+        self._smart_guard_logged: set[str] = set()
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -1706,6 +1707,41 @@ class Automation:
         if now - self.last_equip < 30:
             return                      # do not spam the equip flow
         picks = gear_suggestions(STATE["gear"], float(rules.get("equip_min_gain", 0.0)))
+        if picks:
+            # 防止智能换装被“纸面战力略高但实战更弱”的旧装备换回去：
+            # 若当前装备的有效进攻/被动属性明显强于候选、且候选的战力收益在
+            # 容差 2% 以内，则不回退
+            try:
+                inst = bridge.call("node", path="/root/HeroState", prop="item_instances").get("value") or {}
+                eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+            except BridgeError:
+                inst, eq = {}, {}
+            tol = abs(float(rules.get("equip_power_tolerance_pct", 0.02)))
+            kept = []
+            for pick in picks:
+                gain = float(pick.get("gain", 0.0) or 0.0)
+                base = max(1.0, float(pick.get("equipped_power", 0.0) or 0.0))
+                cur_raw = inst.get(str(eq.get(pick.get("kind"), "")))
+                cand_raw = inst.get(str(pick.get("id")))
+                if (isinstance(cur_raw, dict) and isinstance(cand_raw, dict)
+                        and gain <= tol * base):
+                    try:
+                        cur_s = _effective_stats(bridge.call("call", method="effective_item_view",
+                                                              args=[cur_raw]).get("result"))
+                        cand_s = _effective_stats(bridge.call("call", method="effective_item_view",
+                                                               args=[cand_raw]).get("result"))
+                    except BridgeError:
+                        cur_s, cand_s = {}, {}
+                    guard = _smart_stat_note(cur_s, cand_s)
+                    if guard:
+                        key = f"{pick.get('kind')}:{pick.get('id')}"
+                        if key not in self._smart_guard_logged:
+                            self._smart_guard_logged.add(key)
+                            log_line(f"跳过战力回退 {pick.get('kind')}: {pick.get('equipped_id')} -> "
+                                     f"{pick.get('id')}（纸面 +{gain:.0f}，但当前实战更强：{guard}）")
+                        continue
+                kept.append(pick)
+            picks = kept
         if picks:
             self.last_equip = now
             for pick in picks:
