@@ -1218,7 +1218,7 @@ class Automation:
             if retry and now < retry:
                 return
             answer, margin = guild_solve_seal(chall)
-            if answer is None or margin < 0.04:
+            if answer is None or margin < 0.025:
                 log_line("公会封印验证线索识别把握不足，暂不自动提交")
                 return
             names = [GUILD_SYMBOLS[i] if 0 <= i < len(GUILD_SYMBOLS) else str(i) for i in answer]
@@ -1229,16 +1229,26 @@ class Automation:
                 log_line(f"公会封印验证提交失败：{exc}")
                 return
             log_line(f"自动解公会封印验证：提交答案 {answer}（{'/'.join(names)}，置信差 {margin:.2f}）")
-            time.sleep(2.0)
-            try:
-                left = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
-            except BridgeError:
-                left = None
-            if isinstance(left, dict) and left.get("id"):
+            # 服务器响应有时要 3~6 秒（网络慢时更久），轮询等结果再下结论
+            left: Any = chall
+            cleared = False
+            for _ in range(10):
+                time.sleep(0.7)
+                try:
+                    left = bridge_service(bridge, "res://hero/guild_service.gd", "verification")
+                except BridgeError:
+                    continue
+                if not (isinstance(left, dict) and left.get("id")):
+                    cleared = True
+                    break
+            if cleared:
+                log_line("公会封印验证通过")
+            elif isinstance(left, dict) and int(left.get("failed_attempts") or 0) > int(
+                    chall.get("failed_attempts") or 0):
                 fails = int(left.get("failed_attempts") or 0)
                 log_line(f"公会封印验证未通过（已失败 {fails}/3 次）")
             else:
-                log_line("公会封印验证通过")
+                log_line("公会封印验证已提交，等待服务器响应")
             return
         try:
             gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
