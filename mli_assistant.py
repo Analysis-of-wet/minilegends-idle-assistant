@@ -914,7 +914,8 @@ def guild_classify_slide(slide: dict[str, Any]) -> tuple[int | None, float]:
                 if av and bv:
                     inter += 1
         dice = 2.0 * inter / (sa + sb) if (sa + sb) else 0.0
-        score = dice - 0.8 * abs(clue_fill - tfill) - 0.15 * abs(clue_aspect - taspect)
+        # 长宽比权重给足：火焰与钻石 Dice 接近，但火焰明显更瘦高（aspect 0.77 vs 0.90）
+        score = dice - 0.8 * abs(clue_fill - tfill) - 1.0 * abs(clue_aspect - taspect)
         if score > best_score:
             second = best_score
             best_score = score
