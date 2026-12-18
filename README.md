@@ -135,7 +135,7 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 
 ## 兼容性
 
-- 已验证：**游戏 1.0.1**、Godot **4.4.1**、Windows 10/11 x64
+- 已验证：**游戏 1.0.4**、Godot **4.4.1**、Windows 10/11 x64
 - 游戏更新会覆盖 pck：启动器检测到非注入版会先刷新备份再重新注入
 - UI 节点路径或内部方法改名会让部分功能失效（例如注入点找不到 `adventure_map`）。
   这种时候看 `assistant.log` 里的错误，通常在 `live_sync_bridge.gd` 里补一个入口即可

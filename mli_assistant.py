@@ -1029,7 +1029,7 @@ class Automation:
         self.guild_museum_need = 0
         self._guild_dismantle_logged = ""
         self._guild_dismantle_skip_logged = ""
-        self._dismantle_pending: dict[str, Any] | None = None
+        self._dismantle_pending: dict[str, dict[str, Any]] = {}
         self._museum_pending_until = 0.0
         self._museum_reserve_note = ""
         self._smart_guard_logged: set[str] = set()
@@ -1450,6 +1450,7 @@ class Automation:
             target = float(mission.get("target") or 0)
             progress = float(entry.get("progress") or 0)
             if target > 0 and progress >= target:
+                self._dismantle_pending.pop(mid, None)
                 if completed is None:
                     completed = (uid, mid, progress, target)
                 continue
@@ -1478,13 +1479,16 @@ class Automation:
             if (rules.get("auto_guild_task", True) and guild_dismantle is None
                     and mtype == "dismantle"):
                 eff_progress = progress
-                pend = self._dismantle_pending
-                if isinstance(pend, dict) and str(pend.get("id") or "") == mid:
+                pend = self._dismantle_pending.get(mid)
+                if isinstance(pend, dict):
                     if now - float(pend.get("at") or 0.0) < 120:
-                        eff_progress = max(eff_progress,
-                                           min(target, float(pend.get("expected") or 0.0)))
+                        expected = float(pend.get("expected") or 0.0)
+                        if progress >= expected:
+                            self._dismantle_pending.pop(mid, None)
+                        else:
+                            eff_progress = max(eff_progress, min(target, expected))
                     else:
-                        self._dismantle_pending = None
+                        self._dismantle_pending.pop(mid, None)
                 remain = target - eff_progress if target > 0 else 1.0
                 if remain > 0:
                     guild_dismantle = {
@@ -2006,9 +2010,18 @@ class Automation:
                     log_line(f"公会分解任务需要 {g_rarity} 装备，达到保留档 {keep}，跳过自动分解")
             else:
                 # 公会任务可能要求高于默认分解上限的稀有度；bridge 的 keep_from
-                # 保护仍然生效，不会碰到传奇及以上
-                cap_req = (g_rarity if g_rarity
-                           and g_rank > int(RARITY_ORDER.get(cap, 0)) else cap)
+                # 保护仍然生效，不会碰到传奇及以上。不限定稀有度的任务
+                # （“分解 N 件装备”）允许从低到高补足到保留档以下，
+                # 这样默认上限内的低稀有度被博物馆保护时也能完成任务。
+                if g_rarity:
+                    cap_req = (g_rarity if g_rank > int(RARITY_ORDER.get(cap, 0))
+                               else cap)
+                else:
+                    max_cap_rank = max(0, keep_rank - 1)
+                    cap_req = next((k for k, v in RARITY_ORDER.items()
+                                    if v == max_cap_rank), cap)
+                    if int(RARITY_ORDER.get(cap_req, 0)) < int(RARITY_ORDER.get(cap, 0)):
+                        cap_req = cap
                 cand = bridge.call("candidates", cap=cap_req)
                 cands = cand.get("candidates", []) if cand.get("ok") else []
                 matched = []
@@ -2020,6 +2033,9 @@ class Automation:
                     if int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)) >= keep_rank:
                         continue
                     matched.append(c)
+                # 优先用低稀有度装备凑数
+                matched.sort(key=lambda c: (int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)),
+                                            int(c.get("slot") or 0)))
                 want = int(float(g.get("need") or 0))
                 take = min(want, limit, len(matched))
                 if take > 0:
@@ -2048,19 +2064,28 @@ class Automation:
         res = result.get("result", {})
         if guild_take and isinstance(g, dict):
             g["need"] = max(0, int(float(g.get("need") or 0)) - guild_take)
+            mid = str(g.get("id") or "")
             base = float(g.get("progress") or 0.0)
-            pend = self._dismantle_pending
-            if isinstance(pend, dict) and str(pend.get("id") or "") == str(g.get("id") or ""):
+            pend = self._dismantle_pending.get(mid)
+            if isinstance(pend, dict):
                 base = max(base, float(pend.get("expected") or 0.0))
             expected = base + guild_take
             target = float(g.get("target") or 0.0)
             if target > 0:
                 expected = min(target, expected)
-            self._dismantle_pending = {"id": str(g.get("id") or ""),
-                                       "expected": expected, "at": time.time()}
+            # 1.0.4 起分解进度要等关卡结算/回城才同步到服务器，先按本地预期记账
+            self._dismantle_pending[mid] = {"expected": expected, "at": time.time()}
             label = f" {guild_label}" if guild_label else ""
             log_line(f"为公会任务分解 {guild_take} 件{label}装备"
                      f"（{g.get('id')} 还需 {g['need']} 件）")
+            if g["need"] <= 0:
+                try:
+                    town = bridge.call("call", method="constellation_in_town").get("result") is True
+                except BridgeError:
+                    town = False
+                if not town:
+                    bridge.call("home")
+                    log_line("公会分解任务已完成，自动回城同步进度")
         log_line(
             f"分解 {len(slots)} 件（占用 {occupancy * 100:.1f}% 背包 {used}+仓库 {store_used}"
             f"/{bag_cap}+{store_cap}）-> {res.get('status')} "
@@ -2906,7 +2931,7 @@ def cmd_clean_crash(args: argparse.Namespace) -> int:
     return 0
 
 
-VERIFIED_GAME_VERSION = "1.0.1"
+VERIFIED_GAME_VERSION = "1.0.4"
 PROBE_COMMANDS = ("status", "bag", "gear", "stage", "boss_route", "trade", "museum_scan")
 
 
