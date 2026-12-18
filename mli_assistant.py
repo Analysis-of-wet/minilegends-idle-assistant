@@ -84,6 +84,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_guild_claim": True,     # 公会契约完成后自动领取，并自动解 Guild Seal 验证
     "auto_guild_task": True,      # 自动识别“在指定关卡击杀”类公会契约并前往对应关卡完成
     "auto_museum": False,    # 自动点亮（当前游戏版本服务端未落地，默认关）
+    "museum_reserve_orders": 1,   # 没有博物馆捐赠契约时，至少留几个可捐展品不点亮（留给公会契约；0=不留）
     "auto_museum_upgrade": False,  # 自动强化到门槛再点亮（要花钱，默认关）
     "museum_upgrade_max_gold": 50000,   # 每轮强化预算（金币）
     "museum_upgrade_max_stones": 60,    # 每轮强化预算（石头）
@@ -695,11 +696,24 @@ def _free_bag_slot(bridge: Bridge) -> bool:
         return False
 
 
+def museum_keep_ids(bridge: Bridge) -> set[str]:
+    """博物馆当前要用（已开始/可捐/留给公会契约）的物品 id，别卖也别拆。"""
+    try:
+        res = bridge.call("museum_keep")
+    except BridgeError:
+        return set()
+    keep = res.get("keep")
+    if isinstance(keep, dict):
+        return {str(k) for k in keep.keys()}
+    return set()
+
+
 def bag_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[str, Any]]:
     """背包里可以卖给商店的装备：稀有度不高于 cap、未锁定、非市场交易品。"""
     cap_rank = int(RARITY_ORDER.get(rarity_cap, 0))
     bag = bridge.call("bag").get("items") or []
     trade = bridge.call("trade").get("items") or []
+    keep_ids = museum_keep_ids(bridge)
     protected: set[int] = set()
     for row in trade:
         # 只跳过真正能上市场卖的（can_offer 对本地掉落也常常是 true，不能用它判断）
@@ -718,6 +732,8 @@ def bag_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[st
             continue
         if item.get("locked"):
             continue
+        if str(item.get("id") or "") in keep_ids:
+            continue
         try:
             slot = int(item.get("slot"))
         except (TypeError, ValueError):
@@ -732,6 +748,7 @@ def storage_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dic
     """仓库里可以卖掉换钱的装备。"""
     cap_rank = int(RARITY_ORDER.get(rarity_cap, 0))
     items = bridge.call("storage").get("items") or []
+    keep_ids = museum_keep_ids(bridge)
     out: list[dict[str, Any]] = []
     for item in items:
         kind = str(item.get("kind") or "")
@@ -741,6 +758,8 @@ def storage_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dic
         if rank > cap_rank:
             continue
         if item.get("locked"):
+            continue
+        if str(item.get("id") or "") in keep_ids:
             continue
         out.append(item)
     return out
@@ -1006,6 +1025,13 @@ class Automation:
         self.last_guild_check = 0.0
         self.last_guild_claim = 0.0
         self.guild_task_stage = 0
+        self.guild_dismantle: dict[str, Any] | None = None
+        self.guild_museum_need = 0
+        self._guild_dismantle_logged = ""
+        self._guild_dismantle_skip_logged = ""
+        self._dismantle_pending: dict[str, Any] | None = None
+        self._museum_pending_until = 0.0
+        self._museum_reserve_note = ""
         self._smart_guard_logged: set[str] = set()
 
     # -- game lifecycle ---------------------------------------------------
@@ -1151,6 +1177,8 @@ class Automation:
                 STATE["bag"] = bridge.call("bag").get("items", [])
                 return
 
+            # 先看公会契约：后面卖装备/分解/博物馆/推图都要用它的需求
+            self.tick_guild(bridge, rules)
             selling_town = False
             if rules.get("auto_sell", True):
                 selling_town = self.tick_sell(bridge, rules)
@@ -1161,14 +1189,13 @@ class Automation:
                 self.tick_stage(bridge, rules)
             if rules.get("auto_equip"):
                 self.tick_equip(bridge, rules)
-            if rules.get("auto_museum"):
+            if rules.get("auto_museum") or self.guild_museum_need > 0:
                 self.tick_museum(bridge, rules)
             else:
                 self.refresh_museum(bridge)   # 只读，面板要有数据才看得到进度
             if rules.get("auto_museum_upgrade"):
                 self.tick_museum_upgrade(bridge, rules)
             self.tick_salvage(bridge, rules, status)
-            self.tick_guild(bridge, rules)
             STATE["bag"] = bridge.call("bag").get("items", [])
         except BridgeError as exc:
             STATE["connected"] = False
@@ -1398,6 +1425,8 @@ class Automation:
             return
         task_stage = 0
         task_note = ""
+        guild_dismantle = None
+        guild_museum_need = 0
         completed = None
         for entry in gp.get("active") or []:
             if not isinstance(entry, dict):
@@ -1444,12 +1473,70 @@ class Automation:
                     task_stage = stage
                     species = str(mission.get("species") or "")
                     task_note = f"{mid} 关卡{stage} {species} {progress:.0f}/{target:.0f}"
+            # “分解 N 件装备”任务：rarity/slot 为空表示不限；服务器同步有延迟，
+            # 刚分解完的件数先按本地预期记账，避免 15 秒内重复超额分解
+            if (rules.get("auto_guild_task", True) and guild_dismantle is None
+                    and mtype == "dismantle"):
+                eff_progress = progress
+                pend = self._dismantle_pending
+                if isinstance(pend, dict) and str(pend.get("id") or "") == mid:
+                    if now - float(pend.get("at") or 0.0) < 120:
+                        eff_progress = max(eff_progress,
+                                           min(target, float(pend.get("expected") or 0.0)))
+                    else:
+                        self._dismantle_pending = None
+                remain = target - eff_progress if target > 0 else 1.0
+                if remain > 0:
+                    guild_dismantle = {
+                        "id": mid,
+                        "need": max(1, int(remain + 0.999)),
+                        "rarity": str(mission.get("rarity") or ""),
+                        "slot": str(mission.get("slot") or ""),
+                        "progress": eff_progress,
+                        "target": target,
+                    }
+            elif (rules.get("auto_guild_task", True) and mtype == "museum_donate"):
+                eff_progress = progress
+                if now < self._museum_pending_until:
+                    eff_progress = max(eff_progress, target)
+                remain = target - eff_progress if target > 0 else 1.0
+                if remain > 0:
+                    guild_museum_need = max(guild_museum_need,
+                                            max(1, int(remain + 0.999)))
         if rules.get("auto_guild_task", True) and task_stage != self.guild_task_stage:
             if task_stage:
                 log_line(f"公会任务：自动前往关卡 {task_stage} 完成击杀任务（{task_note}）")
             elif self.guild_task_stage:
                 log_line("公会指定关卡任务已无待完成项，恢复正常挂机")
             self.guild_task_stage = task_stage
+        if rules.get("auto_guild_task", True):
+            if guild_dismantle:
+                gd = guild_dismantle
+                key = f"{gd['id']}|{gd['need']}|{gd['rarity']}|{gd['slot']}"
+                if key != self._guild_dismantle_logged:
+                    self._guild_dismantle_logged = key
+                    self._guild_dismantle_skip_logged = ""
+                    desc = ""
+                    if gd["rarity"]:
+                        desc += f" {gd['rarity']}"
+                    if gd["slot"]:
+                        desc += f" {gd['slot']}"
+                    if desc:
+                        desc += " "
+                    log_line(f"公会任务：自动分解 {gd['need']} 件{desc}装备"
+                             f"（{gd['id']} {gd['progress']:.0f}/{gd['target']:.0f}）")
+            else:
+                if self._guild_dismantle_logged:
+                    self._guild_dismantle_logged = ""
+                    log_line("公会分解任务已无待完成项")
+                self._guild_dismantle_skip_logged = ""
+            self.guild_dismantle = guild_dismantle
+            if guild_museum_need != self.guild_museum_need:
+                if guild_museum_need:
+                    log_line(f"公会任务：需要向博物馆捐赠 {guild_museum_need} 件物品，优先点亮可捐展品")
+                else:
+                    log_line("公会博物馆捐赠任务已无待完成项")
+                self.guild_museum_need = guild_museum_need
         if completed is None:
             return
         if not rules.get("auto_guild_claim", True):
@@ -1475,6 +1562,19 @@ class Automation:
         self._shop_path = find_shop_path(bridge)
         return self._shop_path
 
+    def _guild_dismantle_item(self, item: dict[str, Any]) -> bool:
+        """这件装备是否正好能推进当前公会“分解装备”契约（先别卖掉）。"""
+        g = self.guild_dismantle
+        if not isinstance(g, dict) or float(g.get("need") or 0) <= 0:
+            return False
+        rarity = str(g.get("rarity") or "")
+        slot = str(g.get("slot") or "")
+        if rarity and str(item.get("rarity") or "") != rarity:
+            return False
+        if slot and str(item.get("kind") or "") != slot:
+            return False
+        return True
+
     def tick_sell(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """把普通装备卖给商店换金币；返回 True=正在城镇清仓库，这轮先别开局。
 
@@ -1489,6 +1589,8 @@ class Automation:
         if now - self.last_sell >= interval:
             self.last_sell = now
             targets = bag_sell_targets(bridge, rarity)
+            if rules.get("auto_guild_task", True) and isinstance(self.guild_dismantle, dict):
+                targets = [t for t in targets if not self._guild_dismantle_item(t)]
             if targets:
                 shop = self._shop(bridge)
                 if not shop:
@@ -1516,9 +1618,14 @@ class Automation:
             return False
         if not town:
             return False
-        if bag_sell_targets(bridge, rarity):
+        bag_targets = bag_sell_targets(bridge, rarity)
+        if rules.get("auto_guild_task", True) and isinstance(self.guild_dismantle, dict):
+            bag_targets = [t for t in bag_targets if not self._guild_dismantle_item(t)]
+        if bag_targets:
             return False            # 背包里还有没卖掉的目标件，先别继续取
         store_targets = storage_sell_targets(bridge, rarity)
+        if rules.get("auto_guild_task", True) and isinstance(self.guild_dismantle, dict):
+            store_targets = [t for t in store_targets if not self._guild_dismantle_item(t)]
         if not store_targets:
             return False
         status = bridge.call("status")
@@ -1789,7 +1896,13 @@ class Automation:
             }
 
     def tick_museum(self, bridge: Bridge, rules: dict[str, Any]) -> None:
-        """Light up every museum exhibit we can already satisfy."""
+        """点亮博物馆展品，同时为公会“博物馆捐赠”契约留余量。
+
+        有捐赠契约时优先点亮（按需求件数）；没有时只点亮超出
+        museum_reserve_orders 的部分，保留至少 N 个可直接捐的展品，
+        这样契约一出现就能立刻完成。保留的展品物品由 bridge 保护不被
+        分解，出售逻辑也会跳过它们。
+        """
         now = time.time()
         if now - self.last_museum < 60:
             return
@@ -1799,13 +1912,47 @@ class Automation:
             return
         STATE["museum"] = scan
         feasible = scan.get("feasible") or []
+        auto = bool(rules.get("auto_museum"))
+        guild_on = bool(rules.get("auto_guild_task", True))
+        need = int(self.guild_museum_need or 0) if guild_on else 0
+        reserve = int(rules.get("museum_reserve_orders", 1) or 0) if guild_on else 0
         if not feasible:
+            note = "empty"
+            if note != self._museum_reserve_note:
+                self._museum_reserve_note = note
+                log_line("博物馆当前没有可直接捐赠的展品（事件物品/强化等级不足），无法预留")
             return
-        res = bridge.call("museum_light", all=True)
-        for row in res.get("lit", []):
-            log_line(f"博物馆点亮 {row.get('order')}，消耗 {row.get('items')}")
-        for row in res.get("errors", []):
-            log_line(f"博物馆点亮失败 {row.get('order')}：{row.get('error')}")
+        if need > 0:
+            ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
+            targets = ordered[:min(need, len(ordered))]
+            self._museum_reserve_note = f"guild:{need}"
+        elif auto:
+            if len(feasible) <= reserve:
+                note = f"reserve:{len(feasible)}/{reserve}"
+                if note != self._museum_reserve_note:
+                    self._museum_reserve_note = note
+                    log_line(f"博物馆留 {len(feasible)} 个可捐展品给公会捐赠任务（不点亮）")
+                return
+            ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
+            targets = ordered[reserve:]       # 保留需要物品最少的几个
+            self._museum_reserve_note = f"light:{len(targets)}"
+        else:
+            return
+        lit = 0
+        for row in targets:
+            oid = str(row.get("id") or "")
+            if not oid:
+                continue
+            res = bridge.call("museum_light", order_id=oid)
+            for r in res.get("lit", []):
+                lit += 1
+                log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}")
+            for r in res.get("errors", []):
+                log_line(f"博物馆点亮失败 {r.get('order')}：{r.get('error')}")
+        if need > 0 and lit > 0:
+            self.guild_museum_need = max(0, need - lit)
+            # 捐赠进度可能要等服务器同步，给 60 秒宽限，避免重复捐赠
+            self._museum_pending_until = time.time() + 60
 
     def tick_museum_upgrade(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         """Upgrade gear so blocked museum exhibits can be lit (spends resources)."""
@@ -1834,26 +1981,86 @@ class Automation:
         occupancy = float(status.get("occupancy", 0.0))
         threshold = float(rules.get("occupancy_threshold", 0.8))
         trigger = rules.get("trigger", "occupancy")
-        fire = (trigger == "always"
-                or (trigger == "occupancy" and occupancy >= threshold)
-                or (trigger == "bag_full" and used >= bag_cap))
-        if not fire:
+        occ_fire = (trigger == "always"
+                    or (trigger == "occupancy" and occupancy >= threshold)
+                    or (trigger == "bag_full" and used >= bag_cap))
+        g = self.guild_dismantle if rules.get("auto_guild_task", True) else None
+        guild_active = isinstance(g, dict) and float(g.get("need") or 0) > 0
+        if not occ_fire and not guild_active:
             return
         limit = int(rules.get("batch_size", 10))
-        cap = rules.get("rarity_cap", "Common")
-        keep = rules.get("keep_rarity", "Epic")
-        data = bridge.call("candidates")
-        cands = data.get("candidates", [])
-        if rules.get("auto_sell", True):
-            # 要拿去卖钱的稀有度别拆成材料
-            sell_rank = int(RARITY_ORDER.get(str(rules.get("sell_rarity", "Common")), 0))
-            cands = [c for c in cands
-                     if int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)) > sell_rank]
-        slots = pick_candidates(cands, cap, limit, keep)
+        cap = str(rules.get("rarity_cap", "Common"))
+        keep = str(rules.get("keep_rarity", "Epic"))
+        keep_rank = int(RARITY_ORDER.get(keep, 3))
+        guild_slots: list[int] = []
+        guild_take = 0
+        guild_label = ""
+        if guild_active and isinstance(g, dict):
+            g_rarity = str(g.get("rarity") or "")
+            g_slot = str(g.get("slot") or "")
+            g_rank = int(RARITY_ORDER.get(g_rarity, 0)) if g_rarity else 0
+            if g_rarity and g_rank >= keep_rank:
+                key = f"{g.get('id')}|{g_rarity}|{g_slot}"
+                if key != self._guild_dismantle_skip_logged:
+                    self._guild_dismantle_skip_logged = key
+                    log_line(f"公会分解任务需要 {g_rarity} 装备，达到保留档 {keep}，跳过自动分解")
+            else:
+                # 公会任务可能要求高于默认分解上限的稀有度；bridge 的 keep_from
+                # 保护仍然生效，不会碰到传奇及以上
+                cap_req = (g_rarity if g_rarity
+                           and g_rank > int(RARITY_ORDER.get(cap, 0)) else cap)
+                cand = bridge.call("candidates", cap=cap_req)
+                cands = cand.get("candidates", []) if cand.get("ok") else []
+                matched = []
+                for c in cands:
+                    if g_rarity and str(c.get("rarity") or "") != g_rarity:
+                        continue
+                    if g_slot and str(c.get("kind") or "") != g_slot:
+                        continue
+                    if int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)) >= keep_rank:
+                        continue
+                    matched.append(c)
+                want = int(float(g.get("need") or 0))
+                take = min(want, limit, len(matched))
+                if take > 0:
+                    guild_slots = [int(c["slot"]) for c in matched[:take]]
+                    guild_take = len(guild_slots)
+                    guild_label = " ".join(x for x in (g_rarity, g_slot) if x)
+        normal_slots: list[int] = []
+        if occ_fire:
+            remain_limit = max(0, limit - len(guild_slots))
+            if remain_limit:
+                data = bridge.call("candidates")
+                cands = data.get("candidates", [])
+                if rules.get("auto_sell", True):
+                    # 要拿去卖钱的稀有度别拆成材料
+                    sell_rank = int(RARITY_ORDER.get(str(rules.get("sell_rarity", "Common")), 0))
+                    cands = [c for c in cands
+                             if int(RARITY_ORDER.get(str(c.get("rarity") or ""), 9)) > sell_rank]
+                normal_slots = pick_candidates(cands, cap, remain_limit, keep)
+        slots = guild_slots + [s for s in normal_slots if s not in guild_slots]
         if not slots:
             return
         result = bridge.call("salvage", slots=slots)
+        if result.get("ok") is False:
+            log_line(f"分解失败：{result.get('error')}")
+            return
         res = result.get("result", {})
+        if guild_take and isinstance(g, dict):
+            g["need"] = max(0, int(float(g.get("need") or 0)) - guild_take)
+            base = float(g.get("progress") or 0.0)
+            pend = self._dismantle_pending
+            if isinstance(pend, dict) and str(pend.get("id") or "") == str(g.get("id") or ""):
+                base = max(base, float(pend.get("expected") or 0.0))
+            expected = base + guild_take
+            target = float(g.get("target") or 0.0)
+            if target > 0:
+                expected = min(target, expected)
+            self._dismantle_pending = {"id": str(g.get("id") or ""),
+                                       "expected": expected, "at": time.time()}
+            label = f" {guild_label}" if guild_label else ""
+            log_line(f"为公会任务分解 {guild_take} 件{label}装备"
+                     f"（{g.get('id')} 还需 {g['need']} 件）")
         log_line(
             f"分解 {len(slots)} 件（占用 {occupancy * 100:.1f}% 背包 {used}+仓库 {store_used}"
             f"/{bag_cap}+{store_cap}）-> {res.get('status')} "

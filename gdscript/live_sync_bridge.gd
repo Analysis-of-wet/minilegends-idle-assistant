@@ -138,7 +138,9 @@ func _dispatch(line: String) -> Dictionary:
 		"bag":
 			return _bag()
 		"candidates":
-			return _candidates()
+			return _candidates(req)
+		"museum_keep":
+			return _reply({"keep": _museum_keep_ids()})
 		"stage":
 			return _stage_state()
 		"start_stage":
@@ -399,14 +401,19 @@ func _bag() -> Dictionary:
 
 # Every item the game itself is willing to dismantle, together with the
 # rule that made it a candidate.
-func _candidates() -> Dictionary:
+func _candidates(req: Dictionary) -> Dictionary:
 	if not _state_ready():
 		return _error("character not loaded")
 	var inst := _instances()
 	var eq := _equipped_ids()
 	var settings = _hero.get("loot_filter_settings")
 	var order := {"Common": 0, "Uncommon": 1, "Rare": 2, "Epic": 3, "Legendary": 4, "Excellent": 5}
-	var limit := int(order.get(_cap, 0))
+	# cap 可由请求临时覆盖（公会分解任务可能要求高于默认上限的稀有度）；
+	# keep_from（传奇级保留）仍然始终生效，不会被覆盖。
+	var cap_name := str(req.get("cap", _cap))
+	if not order.has(cap_name):
+		return _error("unknown cap")
+	var limit := int(order.get(cap_name, 0))
 	var keep_rank := int(order.get(_keep_from, 3))
 	var museum_keep := _museum_keep_ids()
 	var out: Array = []
@@ -448,7 +455,7 @@ func _candidates() -> Dictionary:
 			if action != "dismantle":
 				continue
 		out.append({"slot": i, "id": id, "rarity": rarity, "kind": kind, "action": action})
-	return _reply({"candidates": out, "cap": _cap})
+	return _reply({"candidates": out, "cap": cap_name})
 
 
 # Slots every character always has.  Anything else (earring_*, wings) is an
