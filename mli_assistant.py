@@ -1429,6 +1429,7 @@ class Automation:
             return
         task_stage = 0
         task_note = ""
+        map_hunt_tasks: list[dict[str, Any]] = []
         guild_dismantle = None
         guild_museum_need = 0
         completed = None
@@ -1478,6 +1479,20 @@ class Automation:
                     task_stage = stage
                     species = str(mission.get("species") or "")
                     task_note = f"{mid} 关卡{stage} {species} {progress:.0f}/{target:.0f}"
+            # “在指定关卡击杀 N 个敌人”任务：maps 是允许的关卡列表。
+            # 多个 map_hunt 任务并存时，优先去它们共有的关卡（一次推进多个）
+            if (rules.get("auto_guild_task", True) and mtype == "map_hunt"):
+                maps: list[int] = []
+                for x in mission.get("maps") or []:
+                    try:
+                        s = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    if s > 0:
+                        maps.append(s)
+                if maps:
+                    map_hunt_tasks.append({"mid": mid, "maps": maps,
+                                           "progress": progress, "target": target})
             # “分解 N 件装备”任务：rarity/slot 为空表示不限；服务器同步有延迟，
             # 刚分解完的件数先按本地预期记账，避免 15 秒内重复超额分解
             if (rules.get("auto_guild_task", True) and guild_dismantle is None
@@ -1511,6 +1526,37 @@ class Automation:
                 if remain > 0:
                     guild_museum_need = max(guild_museum_need,
                                             max(1, int(remain + 0.999)))
+        if (rules.get("auto_guild_task", True) and task_stage == 0
+                and map_hunt_tasks):
+            # 选一个能推进最多 map_hunt 任务的关卡；并列时选关卡号小的（更快刷击杀）
+            stage_ok: dict[int, bool] = {}
+            for t in map_hunt_tasks:
+                for s in t["maps"]:
+                    if s in stage_ok:
+                        continue
+                    try:
+                        can = bool(bridge.call("call", method="can_enter_stage",
+                                               args=[s]).get("result"))
+                        cap = str(bridge.call("call", method="boss_stage_caption",
+                                              args=[s]).get("result") or "")
+                    except BridgeError:
+                        can, cap = False, ""
+                    # 首领关普通 explore 进不去，交给首领巡回流程
+                    stage_ok[s] = bool(can and not cap)
+            counts: dict[int, int] = {}
+            for t in map_hunt_tasks:
+                for s in t["maps"]:
+                    if stage_ok.get(s):
+                        counts[s] = counts.get(s, 0) + 1
+            if counts:
+                best = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+                hit = [t for t in map_hunt_tasks if best in t["maps"] and stage_ok.get(best)]
+                t0 = hit[0]
+                ids = ",".join(str(t["mid"]) for t in hit)
+                task_stage = best
+                task_note = (f"{ids} 指定关卡{best} 击杀 "
+                             f"{t0['progress']:.0f}/{t0['target']:.0f}"
+                             f"（候选 {t0['maps']}）")
         if rules.get("auto_guild_task", True) and task_stage != self.guild_task_stage:
             if task_stage:
                 log_line(f"公会任务：自动前往关卡 {task_stage} 完成击杀任务（{task_note}）")
