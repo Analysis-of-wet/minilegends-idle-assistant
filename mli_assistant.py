@@ -90,8 +90,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "museum_upgrade_max_stones": 60,    # 每轮强化预算（石头）
     "museum_upgrade_max_items": 1,      # 每轮最多强化几个展品
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
-    "equip_smart": True,     # 战力略降但实际输出/被动明显更好的装备也自动换
-    "equip_power_tolerance_pct": 0.02,  # 智能换装允许的战力回撤比例（2%）
+    "equip_smart": True,     # 战力不降但实际输出/被动明显更好的装备也自动换
+    "equip_power_tolerance_pct": 0.0,   # 智能换装允许的战力回撤比例（默认 0，绝不接受战力下降）
     "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
     "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
     "sell_interval_seconds": 20,  # 背包里可卖装备的检查间隔
@@ -1037,6 +1037,7 @@ class Automation:
         self._museum_hold_stage = False
         self._museum_home_at = 0.0
         self._smart_guard_logged: set[str] = set()
+        self._equip_revert_blocked: set[str] = set()
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -1315,6 +1316,37 @@ class Automation:
             self.bench_proc = None
             log_line(f"自动重测经验关启动失败：{exc}")
 
+    def _status_power(self, bridge: Bridge) -> float:
+        """游戏当前显示的总战力（与游戏内面板一致）。"""
+        try:
+            return float(bridge.call("status").get("power") or 0.0)
+        except BridgeError:
+            return 0.0
+
+    def _revert_equip(self, bridge: Bridge, kind: str, new_id: str, old_id: str,
+                      before_power: float, after_power: float, label: str) -> None:
+        """换装后总战力反而下降：换回旧装备，并把该候选记入不再尝试的名单。"""
+        self._equip_revert_blocked.add(f"{kind}:{new_id}")
+        if old_id:
+            try:
+                bag = bridge.call("bag").get("items") or []
+                old_slot = next((int(x["slot"]) for x in bag
+                                 if str(x.get("id")) == old_id), None)
+                if old_slot is not None:
+                    bridge.call("equip", index=old_slot, kind=kind)
+                    time.sleep(1.0)
+                    now_power = self._status_power(bridge)
+                    log_line(f"{label} 后总战力下降（{before_power:.0f} -> {after_power:.0f}），"
+                             f"已自动换回 {old_id}（当前总战力 {now_power:.0f}）")
+                    return
+                log_line(f"{label} 后总战力下降（{before_power:.0f} -> {after_power:.0f}），"
+                         f"但背包找不到旧装备 {old_id}，无法换回")
+                return
+            except BridgeError as exc:
+                log_line(f"{label} 后总战力下降，换回失败：{exc}")
+                return
+        log_line(f"{label} 后总战力下降（{before_power:.0f} -> {after_power:.0f}），无旧装备可换回")
+
     def tick_equip_storage(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """仓库里有更好装备时回城取出并换上；返回 True 表示这轮先别开局。"""
         now = time.time()
@@ -1327,6 +1359,9 @@ class Automation:
             upgrades = storage_gear_upgrades(bridge, self._storage_cmp_cache)
         except BridgeError:
             return False
+        # 换装后总战力不升反降的候选已经被回退过，不要再反复尝试
+        upgrades = [u for u in upgrades
+                    if f"{u.get('kind')}:{u.get('id')}" not in self._equip_revert_blocked]
         if not upgrades:
             self._storage_equip_logged = ""
             self._storage_equip_trip = False
@@ -1363,12 +1398,19 @@ class Automation:
         if slot is None:
             return True
         eq_before = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+        before_power = self._status_power(bridge)
         res = bridge.call("equip", index=slot, kind=best["kind"])
         time.sleep(1.0)
         eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
         if str(eq_after.get(best["kind"], "")) == best["id"]:
-            log_line(f"仓库自动装备 {best['kind']}: {eq_before.get(best['kind'], '-')} → {best['id']}"
-                     f"（+{best['delta']:.0f}）")
+            after_power = self._status_power(bridge)
+            if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
+                self._revert_equip(bridge, str(best["kind"]), str(best["id"]),
+                                   str(eq_before.get(best["kind"], "") or ""),
+                                   before_power, after_power, "仓库自动装备")
+            else:
+                log_line(f"仓库自动装备 {best['kind']}: {eq_before.get(best['kind'], '-')} → {best['id']}"
+                         f"（+{best['delta']:.0f}，总战力 {before_power:.0f}→{after_power:.0f}）")
             self._storage_equip_logged = ""
             self._storage_cmp_cache.clear()
         else:
@@ -1933,13 +1975,37 @@ class Automation:
         if picks:
             self.last_equip = now
             for pick in picks:
-                res = bridge.call("equip", index=pick["index"], kind=pick["kind"])
-                if res.get("ok"):
-                    log_line(
-                        f"自动装备 {pick['kind']}: {pick['equipped_id']}({pick['equipped_power']:.0f})"
-                        f" -> {pick['id']}({pick['power']:.0f}, +{pick['gain']:.0f})")
-                else:
+                key = f"{pick.get('kind')}:{pick.get('id')}"
+                if key in self._equip_revert_blocked:
+                    continue
+                try:
+                    bag = bridge.call("bag").get("items") or []
+                except BridgeError:
+                    return
+                slot = next((int(x["slot"]) for x in bag
+                             if str(x.get("id")) == str(pick.get("id"))), None)
+                if slot is None:
+                    continue
+                before_power = self._status_power(bridge)
+                res = bridge.call("equip", index=slot, kind=pick["kind"])
+                if not res.get("ok"):
                     log_line(f"自动装备 {pick['kind']} 失败：{res.get('error')}")
+                    continue
+                time.sleep(1.0)
+                eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+                after_power = self._status_power(bridge)
+                if str(eq_after.get(pick["kind"], "")) != str(pick.get("id")):
+                    log_line(f"自动装备 {pick['kind']} 未生效（服务器未确认）")
+                    continue
+                if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
+                    self._revert_equip(bridge, str(pick["kind"]), str(pick["id"]),
+                                       str(pick.get("equipped_id") or ""),
+                                       before_power, after_power, "自动装备")
+                    continue
+                log_line(
+                    f"自动装备 {pick['kind']}: {pick['equipped_id']}({pick['equipped_power']:.0f})"
+                    f" -> {pick['id']}({pick['power']:.0f}, +{pick['gain']:.0f}，"
+                    f"总战力 {before_power:.0f}→{after_power:.0f})")
             return
         if not rules.get("equip_smart", True):
             return
@@ -1949,12 +2015,36 @@ class Automation:
         except BridgeError:
             return
         for cand in smart:
-            res = bridge.call("equip", index=cand["slot"], kind=cand["kind"])
-            if res.get("ok"):
-                log_line(f"智能换装 {cand['kind']}: {cand['equipped_id']} -> {cand['id']}"
-                         f"（{cand['name']}，战力 {cand['delta']:+.0f}；{cand['note']}）")
-            else:
+            key = f"{cand.get('kind')}:{cand.get('id')}"
+            if key in self._equip_revert_blocked:
+                continue
+            try:
+                bag = bridge.call("bag").get("items") or []
+            except BridgeError:
+                return
+            slot = next((int(x["slot"]) for x in bag
+                         if str(x.get("id")) == str(cand.get("id"))), None)
+            if slot is None:
+                continue
+            before_power = self._status_power(bridge)
+            res = bridge.call("equip", index=slot, kind=cand["kind"])
+            if not res.get("ok"):
                 log_line(f"智能换装 {cand['kind']} 失败：{res.get('error')}")
+                continue
+            time.sleep(1.0)
+            eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+            after_power = self._status_power(bridge)
+            if str(eq_after.get(cand["kind"], "")) != str(cand.get("id")):
+                log_line(f"智能换装 {cand['kind']} 未生效（服务器未确认）")
+                continue
+            if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
+                self._revert_equip(bridge, str(cand["kind"]), str(cand["id"]),
+                                   str(cand.get("equipped_id") or ""),
+                                   before_power, after_power, "智能换装")
+                continue
+            log_line(f"智能换装 {cand['kind']}: {cand['equipped_id']} -> {cand['id']}"
+                     f"（{cand['name']}，战力 {cand['delta']:+.0f}，"
+                     f"总战力 {before_power:.0f}→{after_power:.0f}；{cand['note']}）")
 
     def refresh_museum(self, bridge: Bridge) -> None:
         """Read-only museum snapshot so the panel always has numbers.

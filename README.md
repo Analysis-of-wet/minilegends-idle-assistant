@@ -122,8 +122,8 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `museum_reserve_orders` | 1 | 没有博物馆捐赠契约时，至少留几个可直接捐赠的展品不点亮（0=不留） |
 | `xp_bench_seconds` | 20 | 自动重测时每关采样秒数 |
 | `equip_min_gain` | 0 | 至少提升多少战力才换 |
-| `equip_smart` | true | 战力略低但有效输出/被动明显更好的装备也自动换 |
-| `equip_power_tolerance_pct` | 0.02 | 智能换装允许的战力回撤比例（默认 2%） |
+| `equip_smart` | true | 战力不降但有效输出/被动明显更好的装备也自动换 |
+| `equip_power_tolerance_pct` | 0.0 | 智能换装允许的战力回撤比例（默认 0：绝不接受总战力下降） |
 | `auto_sell` | true | 自动出售普通装备换金币（背包+仓库） |
 | `sell_rarity` | Common | 卖到这一稀有度（含），默认只卖普通装备 |
 | `sell_interval_seconds` | 20 | 检查背包可卖装备的间隔 |
