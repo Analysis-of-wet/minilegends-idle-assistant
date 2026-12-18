@@ -1029,6 +1029,7 @@ class Automation:
         self.guild_museum_need = 0
         self._guild_dismantle_logged = ""
         self._guild_dismantle_skip_logged = ""
+        self._claim_pending: dict[str, Any] | None = None
         self._dismantle_pending: dict[str, dict[str, Any]] = {}
         self._guild_sync_hold_until = 0.0
         self._museum_pending_until = 0.0
@@ -1592,16 +1593,33 @@ class Automation:
                     log_line("公会博物馆捐赠任务已无待完成项")
                 self.guild_museum_need = guild_museum_need
         if completed is None:
+            if isinstance(self._claim_pending, dict):
+                log_line(f"公会契约 {self._claim_pending.get('mid')} 已领取")
+                self._claim_pending = None
             return
         if not rules.get("auto_guild_claim", True):
             return
         if now - self.last_guild_claim < 10:
             return
         uid, mid, progress, target = completed
+        pend = self._claim_pending
+        if isinstance(pend, dict):
+            if pend.get("uid") == uid:
+                # 上一次领取请求还没被服务器确认：等待重试，别每 15 秒刷一次
+                if now - float(pend.get("at") or 0.0) < 60:
+                    return
+            else:
+                log_line(f"公会契约 {pend.get('mid')} 已领取")
+                self._claim_pending = None
         self.last_guild_claim = now
+        self._claim_pending = {"uid": uid, "mid": mid, "at": now}
         try:
-            bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
-            log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），自动领取")
+            res = bridge_service(bridge, "res://hero/guild_service.gd", "claim", [uid])
+            if res is True:
+                log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），已请求自动领取")
+            else:
+                log_line(f"公会契约 {mid} 已完成（{progress:.0f}/{target:.0f}），"
+                         "领取暂未确认（服务器繁忙/待同步），稍后重试")
         except BridgeError as exc:
             log_line(f"公会契约领取失败：{exc}")
         time.sleep(1.8)
