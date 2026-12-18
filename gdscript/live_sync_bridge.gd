@@ -1601,9 +1601,26 @@ func _museum_light(req: Dictionary) -> Dictionary:
 			continue
 		var plan = _hero.call("museum_donation_plan", oid, picks, ctx)
 		var res = _hero.call("donate_to_museum_many", oid, picks)
-		_museum_done[oid] = true
-		done.append({"order": oid, "items": picks, "result": res})
-		_log("museum light %s -> %s" % [oid, str(res).substr(0, 120)])
+		# 1.0.4 战斗中点亮返回 status=battle（被拒绝），离线/其它失败同理：
+		# 只有真正提交/成功的才标记完成，否则下一轮扫描还要能重试
+		var done_ok := true
+		var status_text := ""
+		if typeof(res) == TYPE_DICTIONARY:
+			var rd = res as Dictionary
+			status_text = str(rd.get("status", ""))
+			if status_text in ["battle", "offline", "error", "failed", "invalid",
+					"rejected", "inventory_stale", "unavailable", "busy",
+					"no_candidates", "locked"]:
+				done_ok = false
+		elif typeof(res) == TYPE_BOOL and not bool(res):
+			done_ok = false
+		if done_ok:
+			_museum_done[oid] = true
+			done.append({"order": oid, "items": picks, "result": res})
+			_log("museum light %s -> %s" % [oid, str(res).substr(0, 120)])
+		else:
+			errors.append({"order": oid, "error": status_text if status_text != "" else str(res).substr(0, 80)})
+			_log("museum light %s rejected -> %s" % [oid, str(res).substr(0, 120)])
 		if not light_all:
 			break
 	return _reply({"lit": done, "errors": errors})

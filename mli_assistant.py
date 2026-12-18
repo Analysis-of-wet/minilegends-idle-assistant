@@ -1030,8 +1030,11 @@ class Automation:
         self._guild_dismantle_logged = ""
         self._guild_dismantle_skip_logged = ""
         self._dismantle_pending: dict[str, dict[str, Any]] = {}
+        self._guild_sync_hold_until = 0.0
         self._museum_pending_until = 0.0
         self._museum_reserve_note = ""
+        self._museum_hold_stage = False
+        self._museum_home_at = 0.0
         self._smart_guard_logged: set[str] = set()
 
     # -- game lifecycle ---------------------------------------------------
@@ -1185,14 +1188,15 @@ class Automation:
             equipping_town = False
             if rules.get("auto_equip") and rules.get("auto_equip_storage", True):
                 equipping_town = self.tick_equip_storage(bridge, rules)
-            if rules.get("auto_stage") and not selling_town and not equipping_town:
+            museum_hold = False
+            if rules.get("auto_museum") or self.guild_museum_need > 0:
+                museum_hold = self.tick_museum(bridge, rules)
+            else:
+                self.refresh_museum(bridge)   # 只读，面板要有数据才看得到进度
+            if rules.get("auto_stage") and not selling_town and not equipping_town and not museum_hold:
                 self.tick_stage(bridge, rules)
             if rules.get("auto_equip"):
                 self.tick_equip(bridge, rules)
-            if rules.get("auto_museum") or self.guild_museum_need > 0:
-                self.tick_museum(bridge, rules)
-            else:
-                self.refresh_museum(bridge)   # 只读，面板要有数据才看得到进度
             if rules.get("auto_museum_upgrade"):
                 self.tick_museum_upgrade(bridge, rules)
             self.tick_salvage(bridge, rules, status)
@@ -1693,44 +1697,53 @@ class Automation:
         else:
             farm = safe
         frontier = cleared + 1             # the stage we push to
+        if now < self._guild_sync_hold_until:
+            return                         # 刚回城同步公会分解进度，先别急着再开打
+        lock_stage = int(rules.get("lock_stage", 0) or 0)
+        guild_stage = self.guild_task_stage if not lock_stage else 0
 
-        # ---- 首领巡回优先（有可打的巡回就先打巡回）
-        br = bridge.call("boss_route")
-        if br.get("ok"):
-            available = br.get("available") or []
-            if not available:
-                self._boss_done = False      # 巡回没了，下次再出现还能打
-                self._boss_pending = False
-            elif br.get("in_route"):
-                STATE["boss_route"] = br
-                self._boss_pending = False
-                caption = str(br.get("caption", ""))
-                if caption != self._boss_caption:
-                    self._boss_caption = caption
-                    log_line(f"正在打首领巡回：{caption}")
-                # in_route 只是从 caption 文本猜出来的（"首领 X / Y"），巡回状态
-                # 残留时会一直为真而人根本没在打——那样这个分支会每轮 return，
-                # 推图彻底停摆。所以用真实战斗态做二次确认。
-                if running or active > 0:
+        # ---- 首领巡回（有可打的巡回就打巡回），但锁定关卡或公会指定关卡
+        # 任务优先：否则巡回会占着别的关卡，公会任务一直刷不到进度
+        if lock_stage or guild_stage:
+            self._boss_pending = False
+            self._boss_idle_since = 0.0
+        else:
+            br = bridge.call("boss_route")
+            if br.get("ok"):
+                available = br.get("available") or []
+                if not available:
+                    self._boss_done = False      # 巡回没了，下次再出现还能打
+                    self._boss_pending = False
+                elif br.get("in_route"):
+                    STATE["boss_route"] = br
+                    self._boss_pending = False
+                    caption = str(br.get("caption", ""))
+                    if caption != self._boss_caption:
+                        self._boss_caption = caption
+                        log_line(f"正在打首领巡回：{caption}")
+                    # in_route 只是从 caption 文本猜出来的（"首领 X / Y"），巡回状态
+                    # 残留时会一直为真而人根本没在打——那样这个分支会每轮 return，
+                    # 推图彻底停摆。所以用真实战斗态做二次确认。
+                    if running or active > 0:
+                        self._boss_idle_since = 0.0
+                        return
+                    if self._boss_idle_since == 0.0:
+                        self._boss_idle_since = now
+                        return                      # 刚进巡回，先给游戏一点时间
+                    if now - self._boss_idle_since < 30:
+                        return
+                    log_line(f"首领巡回没有真正开打（{caption}）-> 放弃本轮，继续推图")
                     self._boss_idle_since = 0.0
+                    self._boss_caption = ""
+                    self._boss_done = True           # 本轮不再尝试巡回
+                    self._boss_try_at = now
+                elif not self._boss_done and now - self._boss_try_at > 60:
+                    self._boss_try_at = now
+                    self._boss_done = True
+                    self._boss_pending = True
+                    bridge.call("boss_start")
+                    log_line(f"发现首领巡回（{available}），优先挑战")
                     return
-                if self._boss_idle_since == 0.0:
-                    self._boss_idle_since = now
-                    return                      # 刚进巡回，先给游戏一点时间
-                if now - self._boss_idle_since < 30:
-                    return
-                log_line(f"首领巡回没有真正开打（{caption}）-> 放弃本轮，继续推图")
-                self._boss_idle_since = 0.0
-                self._boss_caption = ""
-                self._boss_done = True           # 本轮不再尝试巡回
-                self._boss_try_at = now
-            elif not self._boss_done and now - self._boss_try_at > 60:
-                self._boss_try_at = now
-                self._boss_done = True
-                self._boss_pending = True
-                bridge.call("boss_start")
-                log_line(f"发现首领巡回（{available}），优先挑战")
-                return
         if self._boss_pending:
             return          # 巡回正在启动，别去打扰
 
@@ -1749,10 +1762,9 @@ class Automation:
 
         # Where do we want to be?  After a defeat we stay on the safe stage
         # until the retry window is over; otherwise we push the frontier.
-        lock_stage = int(rules.get("lock_stage", 0) or 0)
         if lock_stage:
             target = lock_stage
-        elif self.guild_task_stage:
+        elif guild_stage:
             # 公会契约指定了固定关卡击杀任务：优先去把它做完
             target = self.guild_task_stage
         elif now < self.next_push_at:
@@ -1899,21 +1911,34 @@ class Automation:
                 "blocked_by_upgrade": scan.get("blocked_by_upgrade", 0),
             }
 
-    def tick_museum(self, bridge: Bridge, rules: dict[str, Any]) -> None:
+    def tick_museum(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """点亮博物馆展品，同时为公会“博物馆捐赠”契约留余量。
 
         有捐赠契约时优先点亮（按需求件数）；没有时只点亮超出
-        museum_reserve_orders 的部分，保留至少 N 个可直接捐的展品，
-        这样契约一出现就能立刻完成。保留的展品物品由 bridge 保护不被
-        分解，出售逻辑也会跳过它们。
+        museum_reserve_orders 的部分，保留至少 N 个可直接捐的展品。
+        1.0.4 起战斗中捐赠会被拒绝（status=battle），所以需要先回城；
+        返回 True 表示“正在回城/处理博物馆”，这一轮别去开新关卡。
         """
         now = time.time()
-        if now - self.last_museum < 60:
-            return
+        if self._museum_hold_stage:
+            try:
+                town = bridge.call("call", method="constellation_in_town").get("result") is True
+            except BridgeError:
+                town = False
+            if not town:
+                if now - self._museum_home_at >= 10:
+                    self._museum_home_at = now
+                    try:
+                        bridge.call("home")
+                    except BridgeError:
+                        pass
+                return True
+        elif now - self.last_museum < 60:
+            return False
         self.last_museum = now
         scan = bridge.call("museum_scan")
         if not scan.get("ok"):
-            return
+            return False
         STATE["museum"] = scan
         feasible = scan.get("feasible") or []
         auto = bool(rules.get("auto_museum"))
@@ -1921,42 +1946,71 @@ class Automation:
         need = int(self.guild_museum_need or 0) if guild_on else 0
         reserve = int(rules.get("museum_reserve_orders", 1) or 0) if guild_on else 0
         if not feasible:
+            self._museum_hold_stage = False
             note = "empty"
             if note != self._museum_reserve_note:
                 self._museum_reserve_note = note
                 log_line("博物馆当前没有可直接捐赠的展品（事件物品/强化等级不足），无法预留")
-            return
+            return False
         if need > 0:
             ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
             targets = ordered[:min(need, len(ordered))]
             self._museum_reserve_note = f"guild:{need}"
         elif auto:
             if len(feasible) <= reserve:
+                self._museum_hold_stage = False
                 note = f"reserve:{len(feasible)}/{reserve}"
                 if note != self._museum_reserve_note:
                     self._museum_reserve_note = note
                     log_line(f"博物馆留 {len(feasible)} 个可捐展品给公会捐赠任务（不点亮）")
-                return
+                return False
             ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
             targets = ordered[reserve:]       # 保留需要物品最少的几个
             self._museum_reserve_note = f"light:{len(targets)}"
         else:
-            return
+            self._museum_hold_stage = False
+            return False
+        # 1.0.4：战斗中捐赠返回 status=battle（被拒绝），必须先回城
+        try:
+            town = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            town = False
+        if not town:
+            if need > 0:
+                self._museum_hold_stage = True
+                if now - self._museum_home_at >= 10:
+                    self._museum_home_at = now
+                    try:
+                        bridge.call("home")
+                    except BridgeError:
+                        pass
+                    log_line("公会博物馆捐赠任务需要回城捐赠，自动回城")
+                return True
+            # 没有捐赠任务时，普通自动点亮只在自然回城时做，不打断关卡任务
+            self._museum_hold_stage = False
+            return False
         lit = 0
         for row in targets:
             oid = str(row.get("id") or "")
             if not oid:
                 continue
             res = bridge.call("museum_light", order_id=oid)
+            got_lit = False
             for r in res.get("lit", []):
+                got_lit = True
                 lit += 1
                 log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}")
-            for r in res.get("errors", []):
+            errs = res.get("errors", [])
+            for r in errs:
                 log_line(f"博物馆点亮失败 {r.get('order')}：{r.get('error')}")
+            if errs and not got_lit:
+                break           # 服务器/在线动作未就绪，下一轮再试，别连续刷失败
         if need > 0 and lit > 0:
             self.guild_museum_need = max(0, need - lit)
             # 捐赠进度可能要等服务器同步，给 60 秒宽限，避免重复捐赠
             self._museum_pending_until = time.time() + 60
+        self._museum_hold_stage = False
+        return False
 
     def tick_museum_upgrade(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         """Upgrade gear so blocked museum exhibits can be lit (spends resources)."""
@@ -2085,6 +2139,10 @@ class Automation:
                     town = False
                 if not town:
                     bridge.call("home")
+                    # 给服务器结算留足时间：这期间先不重新开打，并让公会检查
+                    # 下一轮立刻执行（进度入账后就能自动领取）
+                    self._guild_sync_hold_until = time.time() + 20
+                    self.last_guild_check = 0.0
                     log_line("公会分解任务已完成，自动回城同步进度")
         log_line(
             f"分解 {len(slots)} 件（占用 {occupancy * 100:.1f}% 背包 {used}+仓库 {store_used}"
