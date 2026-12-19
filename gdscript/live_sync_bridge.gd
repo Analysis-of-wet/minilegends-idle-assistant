@@ -497,6 +497,24 @@ func _gear() -> Dictionary:
 			continue
 		if not slots.has(bsl):
 			slots.append(bsl)
+	# 耳环和戒指各能戴两个：物品原始 slot 字段始终是 earring_1 / ring_1，
+	# 但第二槽 earring_2 / ring_2 也要参与扫描（即使当前还没戴）
+	var has_earring := false
+	var has_ring := false
+	for s in slots:
+		var ss := str(s)
+		if ss.begins_with("earring"):
+			has_earring = true
+		elif ss.begins_with("ring"):
+			has_ring = true
+	if has_earring:
+		for extra in ["earring_1", "earring_2"]:
+			if not slots.has(extra):
+				slots.append(extra)
+	if has_ring:
+		for extra in ["ring_1", "ring_2"]:
+			if not slots.has(extra):
+				slots.append(extra)
 
 	var out: Array = []
 	for kind in slots:
@@ -522,7 +540,16 @@ func _gear() -> Dictionary:
 			if typeof(item) != TYPE_DICTIONARY:
 				continue
 			var d := item as Dictionary
-			if str(d.get("slot", "")) != kind:
+			var item_slot := str(d.get("slot", ""))
+			# 饰品物品原始 slot 固定为 earring_1/ring_1，但同一件饰品可以
+			# 戴到 earring_1/earring_2（或 ring_1/ring_2）任意空槽/弱槽
+			if kind.begins_with("earring"):
+				if not item_slot.begins_with("earring"):
+					continue
+			elif kind.begins_with("ring"):
+				if not item_slot.begins_with("ring"):
+					continue
+			elif item_slot != kind:
 				continue
 			if bool(d.get("dismantle_locked", false)):
 				continue

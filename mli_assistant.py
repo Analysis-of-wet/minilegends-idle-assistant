@@ -539,6 +539,11 @@ def storage_gear_upgrades(bridge: Bridge, cache: dict[str, Any] | None = None) -
         if delta <= 0:
             continue
         target_slot = str(cmp_res.get("slot") or raw.get("slot") or it.get("kind") or "")
+        raw_slot = str(raw.get("slot") or "")
+        if raw_slot.startswith("earring") and not target_slot.startswith("earring"):
+            target_slot = raw_slot
+        elif raw_slot.startswith("ring") and not target_slot.startswith("ring"):
+            target_slot = raw_slot
         if target_slot == "":
             continue
         if target_slot not in BASE_EQUIP_SLOTS:
@@ -650,7 +655,19 @@ def smart_bag_upgrades(bridge: Bridge, rules: dict[str, Any]) -> list[dict[str, 
                 continue
         except BridgeError:
             continue
-        target_slot = str(raw.get("slot") or kind0)
+        raw_slot = str(raw.get("slot") or kind0)
+        view = None
+        cmp_res = None
+        target_slot = raw_slot
+        if raw_slot.startswith("earring") or raw_slot.startswith("ring"):
+            # 耳环/戒指有两个槽位：先让游戏选出应该替换的槽（earring_1/2 或 ring_1/2）
+            view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
+            cmp_res = bridge.call("call", method="combat_power_comparison",
+                                  args=[view, ctx]).get("result")
+            family = "earring" if raw_slot.startswith("earring") else "ring"
+            pref = str((cmp_res or {}).get("slot") or raw_slot) if isinstance(cmp_res, dict) else raw_slot
+            if pref.startswith(family):
+                target_slot = pref
         if target_slot == "" or target_slot == "material":
             continue
         cur_id = str(equipment.get(target_slot, ""))
@@ -670,12 +687,14 @@ def smart_bag_upgrades(bridge: Bridge, rules: dict[str, Any]) -> list[dict[str, 
             cur_view = bridge.call("call", method="effective_item_view", args=[cur_raw]).get("result")
             cur_stats_cache[target_slot] = _effective_stats(cur_view)
         cur_stats = cur_stats_cache[target_slot]
-        view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
+        if view is None:
+            view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
         cand_stats = _effective_stats(view)
         note = _smart_stat_note(cand_stats, cur_stats)
         if note is None:
             continue
-        cmp_res = bridge.call("call", method="combat_power_comparison", args=[view, ctx]).get("result")
+        if not isinstance(cmp_res, dict):
+            cmp_res = bridge.call("call", method="combat_power_comparison", args=[view, ctx]).get("result")
         delta = float((cmp_res or {}).get("delta", 0) or 0) if isinstance(cmp_res, dict) else 0.0
         if delta > 0:
             continue                  # 正常正收益由 bridge gear 处理
@@ -1130,6 +1149,10 @@ class Automation:
             # ---- pause / stop (F7 / F6 in game, or the panel buttons)
             ctl = bridge.call("control", clear_stop=True)
             STATE["paused"] = bool(ctl.get("paused"))
+            # 面板点过“暂停”后即使游戏/助手重启，也保持暂停直到用户点“继续”
+            if user_paused() and not STATE["paused"]:
+                bridge.call("control", paused=True)
+                STATE["paused"] = True
             STATE["stop_requested"] = bool(ctl.get("stop"))
             if ctl.get("stop"):
                 log_line("收到停止指令（游戏内 F6 / 面板）")
