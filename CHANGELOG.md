@@ -48,6 +48,15 @@
   之前 bridge 只按字段相等匹配，导致第二个槽（`earring_2`/`ring_2`）永远扫描不到。
   现在 bridge 的 gear 扫描、智能换装和仓库换装都会按饰品类别匹配 `_1/_2` 两个槽位
   （包括空槽自动补装），面板也会同时列出两个耳环/戒指槽
+- **刷金币优先模式（面板按钮 💰 刷金币优先）**：新增规则 `gold_priority`、
+  `gold_farm_stage`、`gold_bench_seconds`。点击开启后自动运行金币效率实测
+  （`gold-bench`）：游戏进入关卡时会预生成该局的金币/掉落收据
+  （`TimedStageEconomy.run.gold_validation.receipts`），实测读取本局预计金币，
+  再采样每关的击杀速度（默认 20 秒，可调），用 `预计金币 / 预计通关时间` 估算
+  各关金币/小时（排除首领关与采样中阵亡的关），选最高的一关写入 `gold_farm_stage`
+  并固定挂机；金币优先模式会跳过推图、首领巡回和经验关，但锁定关卡和公会指定
+  关卡任务仍优先。命令行也可用
+  `MLIAssistant.exe gold-bench [--seconds N] [--stages 66,60] [--apply]`
 - **保护可捐物品**：新增 bridge 命令 `museum_keep`；自动出售（背包 + 仓库）
   会跳过博物馆当前需要/预留的物品，避免普通装备被卖掉导致展品不可捐
 

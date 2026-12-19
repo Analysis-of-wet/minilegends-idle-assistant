@@ -120,6 +120,9 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `auto_guild_claim` | true | 自动领取已完成的公会契约并解 Guild Seal 验证 |
 | `auto_guild_task` | true | 自动识别并完成公会击杀、分解装备、博物馆捐赠任务 |
 | `museum_reserve_orders` | 1 | 没有博物馆捐赠契约时，至少留几个可直接捐赠的展品不点亮（0=不留） |
+| `gold_priority` | false | 刷金币优先：跳过推图/首领巡回，固定挂实测金币效率最高的关卡（面板 💰 按钮） |
+| `gold_farm_stage` | 0 | 金币优先模式的挂机关卡（`gold-bench` 自动实测写入） |
+| `gold_bench_seconds` | 20 | 自动金币关实测时每关击杀速度采样秒数 |
 | `xp_bench_seconds` | 20 | 自动重测时每关采样秒数 |
 | `equip_min_gain` | 0 | 至少提升多少战力才换 |
 | `equip_smart` | true | 战力不降但有效输出/被动明显更好的装备也自动换 |

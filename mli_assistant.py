@@ -104,6 +104,9 @@ DEFAULT_RULES: dict[str, Any] = {
     "xp_farm_stage": 0,      # >0 时冷却期/挂机改刷这一关（xp-bench 选出）；0=最高已通关
     "auto_xp_bench": False,  # 等级/战力明显变化后自动重跑 xp-bench 并应用最优关
     "xp_bench_seconds": 20,  # 自动重测时每关采样秒数
+    "gold_priority": False,  # 刷金币优先：跳过推图/首领巡回，持续刷金币效率最高的关卡
+    "gold_farm_stage": 0,    # 金币优先模式挂机关卡（gold-bench 实测选出）
+    "gold_bench_seconds": 20,  # 自动金币关实测每关采样秒数
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
 }
@@ -201,6 +204,18 @@ def xp_bench_meta_file() -> Path:
 def load_xp_bench_meta() -> dict[str, Any]:
     try:
         data = json.loads(xp_bench_meta_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def gold_bench_meta_file() -> Path:
+    return runtime_dir() / "gold_bench_meta.json"
+
+
+def load_gold_bench_meta() -> dict[str, Any]:
+    try:
+        data = json.loads(gold_bench_meta_file().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
@@ -1062,6 +1077,9 @@ class Automation:
         self.bench_proc = None
         self._bench_fh = None
         self.last_bench_check = 0.0
+        self.gold_bench_proc = None
+        self._gold_bench_fh = None
+        self.last_gold_bench_check = 0.0
         self.last_guild_check = 0.0
         self.last_guild_claim = 0.0
         self.guild_task_stage = 0
@@ -1165,13 +1183,20 @@ class Automation:
                     pass
                 return
             if STATE["paused"]:
-                # 自动经验关重测子进程运行期间会临时暂停游戏；子进程结束后由
-                # 主进程收尾：如果用户没有手动按暂停，再恢复自动化，绝不覆盖用户暂停
-                if self.bench_proc is not None:
-                    rc = self.bench_proc.poll()
+                # 自动重测子进程（经验关/金币关）运行期间会临时暂停游戏；子进程
+                # 结束后由主进程收尾：如果用户没有手动按暂停，再恢复自动化
+                if self.bench_proc is not None or self.gold_bench_proc is not None:
+                    if self.bench_proc is not None:
+                        proc, kind = self.bench_proc, "xp"
+                    else:
+                        proc, kind = self.gold_bench_proc, "gold"
+                    rc = proc.poll()
                     if rc is None:
                         return
-                    self._finish_xp_bench(rc, rules)
+                    if kind == "xp":
+                        self._finish_xp_bench(rc, rules)
+                    else:
+                        self._finish_gold_bench(rc, rules)
                     if user_paused():
                         self._paused_notice = True
                         return
@@ -1235,6 +1260,9 @@ class Automation:
                 log_line(f"已关闭欢迎回来弹窗（{dismissed.get('pressed')}）")
 
             if self.tick_auto_xp_bench(bridge, rules, status):
+                STATE["bag"] = bridge.call("bag").get("items", [])
+                return
+            if self.tick_auto_gold_bench(bridge, rules, status):
                 STATE["bag"] = bridge.call("bag").get("items", [])
                 return
 
@@ -1401,6 +1429,106 @@ class Automation:
         except Exception as exc:
             self.bench_proc = None
             log_line(f"自动重测经验关启动失败：{exc}")
+
+    def tick_auto_gold_bench(self, bridge: Bridge, rules: dict[str, Any],
+                             status: dict[str, Any]) -> bool:
+        """刷金币优先模式下，自动实测各关金币/小时并选出最优挂机关卡。"""
+        if self.gold_bench_proc is not None:
+            rc = self.gold_bench_proc.poll()
+            if rc is None:
+                return True
+            self._finish_gold_bench(rc, rules)
+            return False
+        if not rules.get("gold_priority"):
+            return False
+        if self.bench_proc is not None or self.gold_bench_proc is not None:
+            return True
+        now = time.time()
+        if now - self.last_gold_bench_check < 60:
+            return False
+        self.last_gold_bench_check = now
+        if not status.get("loaded"):
+            return False
+        level = int(status.get("level") or 1)
+        power = float(status.get("power") or 0.0)
+        meta = load_gold_bench_meta()
+        if meta and now - float(meta.get("failed_at", 0) or 0) < 1800:
+            return False              # 上次实测失败，30 分钟后再试
+        best = int(rules.get("gold_farm_stage") or 0)
+        due = False
+        reason = ""
+        if best <= 0:
+            due, reason = True, "刷金币优先"
+        elif not meta:
+            due, reason = True, "没有金币关实测记录"
+        else:
+            try:
+                if level >= int(meta.get("level", 0) or 0) + 2:
+                    due, reason = True, f"等级 {meta.get('level')}→{level}"
+                elif power >= float(meta.get("power", 0) or 0) * 1.08:
+                    due = True
+                    reason = f"战力 {float(meta.get('power', 0)):.0f}→{power:.0f}"
+                elif now - float(meta.get("at", 0) or 0) > 12 * 3600:
+                    due, reason = True, "超过 12 小时"
+            except (TypeError, ValueError):
+                due, reason = True, "元数据损坏"
+        if not due:
+            return False
+        self._start_gold_bench(reason, rules)
+        return self.gold_bench_proc is not None
+
+    def _finish_gold_bench(self, rc: int, rules: dict[str, Any]) -> None:
+        self.gold_bench_proc = None
+        if self._gold_bench_fh is not None:
+            try:
+                self._gold_bench_fh.close()
+            except OSError:
+                pass
+            self._gold_bench_fh = None
+        meta = load_gold_bench_meta()
+        if rc == 0:
+            best = int(meta.get("best_stage") or 0)
+            if best > 0:
+                rules["gold_farm_stage"] = best
+                try:
+                    save_rules(rules)
+                except OSError:
+                    pass
+                gph = 0.0
+                for row in meta.get("results") or []:
+                    if int(row.get("stage") or 0) == best:
+                        gph = float(row.get("gold_per_hour") or 0.0)
+                        break
+                log_line(f"金币关实测完成：最优刷金币关卡 = {best}（约 {gph:.0f} 金/小时），"
+                         "已切换为金币优先挂机")
+            return
+        try:
+            meta = dict(meta)
+            meta["failed_at"] = time.time()
+            gold_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
+            gold_bench_meta_file().write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        log_line(f"金币关实测失败（退出码 {rc}）：保留当前金币关 "
+                 f"{rules.get('gold_farm_stage', 0) or '未设置'}，30 分钟后再试")
+
+    def _start_gold_bench(self, reason: str, rules: dict[str, Any]) -> None:
+        seconds = max(5, int(float(rules.get("gold_bench_seconds", 20))))
+        base = ([sys.executable] if getattr(sys, "frozen", False)
+                else [sys.executable, str(Path(__file__).resolve())])
+        cmd = base + ["gold-bench", "--seconds", str(seconds), "--apply", "--no-resume"]
+        try:
+            log_path = runtime_dir() / "gold_bench_auto.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._gold_bench_fh = open(log_path, "ab")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.gold_bench_proc = subprocess.Popen(
+                cmd, stdout=self._gold_bench_fh, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=flags)
+            log_line(f"{reason}：开始实测各关金币效率（约 3~5 分钟，详见 gold_bench_auto.log）")
+        except Exception as exc:
+            self.gold_bench_proc = None
+            log_line(f"金币关实测启动失败：{exc}")
 
     def _status_power(self, bridge: Bridge) -> float:
         """游戏当前显示的总战力（与游戏内面板一致）。"""
@@ -1893,10 +2021,13 @@ class Automation:
             return                         # 刚回城同步公会分解进度，先别急着再开打
         lock_stage = int(rules.get("lock_stage", 0) or 0)
         guild_stage = self.guild_task_stage if not lock_stage else 0
+        gold_priority = bool(rules.get("gold_priority"))
+        gold_stage = int(rules.get("gold_farm_stage", 0) or 0)
+        gold_fallback = gold_stage if 0 < gold_stage <= cleared else farm
 
-        # ---- 首领巡回（有可打的巡回就打巡回），但锁定关卡或公会指定关卡
-        # 任务优先：否则巡回会占着别的关卡，公会任务一直刷不到进度
-        if lock_stage or guild_stage:
+        # ---- 首领巡回（有可打的巡回就打巡回），但锁定关卡、公会指定关卡
+        # 或刷金币优先模式不参加巡回：金币优先要稳定刷最优金币关
+        if lock_stage or guild_stage or gold_priority:
             self._boss_pending = False
             self._boss_idle_since = 0.0
         else:
@@ -1947,8 +2078,9 @@ class Automation:
             self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
             save_push_retry(self.next_push_at)
             bridge.call("auto", auto_advance=False, auto_repeat=True)
-            bridge.call("start_stage", stage=farm)
-            log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {farm} 挂机，"
+            fallback = gold_fallback if gold_priority else farm
+            bridge.call("start_stage", stage=fallback)
+            log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {fallback} 挂机，"
                      f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
             return
 
@@ -1958,7 +2090,10 @@ class Automation:
             target = lock_stage
         elif guild_stage:
             # 公会契约指定了固定关卡击杀任务：优先去把它做完
-            target = self.guild_task_stage
+            target = guild_stage
+        elif gold_priority:
+            # 刷金币优先：固定刷实测金币/小时最高的关卡，不推图/不巡回
+            target = gold_fallback
         elif now < self.next_push_at:
             # 冷却期内留在挂机关（默认最高已通关；设了 xp_farm_stage 就刷
             # 经验效率最高的关）。这里不能要求 defeats > 0：卡关（打不动但
@@ -2500,6 +2635,10 @@ background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:8px;wh
       <label class="sw"><input type="checkbox" id="respect_loot_filter"> 遵守游戏筛选</label>
     </div>
     <div class="row">
+      <button id="btn-gold" class="warn" onclick="toggleGoldMode()">💰 刷金币优先</button>
+      <span class="hint" id="gold-hint"></span>
+    </div>
+    <div class="row">
       <label class="sw">分解上限
         <select id="rarity_cap">
           <option>Common</option><option>Uncommon</option><option>Rare</option>
@@ -2572,6 +2711,12 @@ function setPaused(p){
   const b=document.getElementById('b-auto');
   if(b){ b.className='badge '+(p?'wait':'on'); b.textContent = p?'已暂停':'自动化运行中'; }
 }
+async function toggleGoldMode(){
+  const on=!(rules.gold_priority);
+  const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'gold_priority',enabled:on})});
+  if(res&&res.message) document.getElementById('rules-hint').textContent=res.message;
+  refresh();
+}
 function badge(id,cls,txt){const e=document.getElementById(id);e.className='badge '+cls;e.textContent=txt;}
 async function refresh(){
   const d=await api('/api/state');
@@ -2624,6 +2769,9 @@ async function refresh(){
   for(const k of ['auto_equip','auto_stage','auto_enter','auto_start_game','respect_loot_filter']){
     const e=document.getElementById(k); if(e) e.checked=!!rules[k];
   }
+  const gb=document.getElementById('btn-gold'), gh=document.getElementById('gold-hint');
+  if(gb){ const on=!!rules.gold_priority; gb.textContent=on?'💰 刷金币优先：已开启':'💰 刷金币优先：关闭'; gb.className=on?'ok':'warn'; }
+  if(gh){ gh.textContent=!!rules.gold_priority ? ('最优金币关：'+(rules.gold_farm_stage?rules.gold_farm_stage:'实测中…')) : ''; }
   for(const k of ['rarity_cap','keep_rarity','trigger','occupancy_threshold','batch_size','defeat_back_after']){
     const e=document.getElementById(k); if(e&&document.activeElement!==e) e.value=rules[k];
   }
@@ -2715,6 +2863,26 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
     except BridgeError as exc:
         return {"ok": False, "error": str(exc)}
     try:
+        if action == "gold_priority":
+            enabled = bool(req.get("enabled"))
+            rules["gold_priority"] = enabled
+            if enabled:
+                # 开启时重新实测最优金币关
+                rules["gold_farm_stage"] = 0
+                meta = load_gold_bench_meta()
+                if meta:
+                    meta.pop("failed_at", None)
+                    try:
+                        gold_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
+                        gold_bench_meta_file().write_text(json.dumps(meta, ensure_ascii=False),
+                                                          encoding="utf-8")
+                    except OSError:
+                        pass
+            save_rules(rules)
+            STATE["rules"] = rules
+            log_line("刷金币优先：开启，自动实测最优刷金币关卡" if enabled else "刷金币优先：关闭，恢复正常挂机")
+            return {"ok": True, "gold_priority": enabled,
+                    "gold_farm_stage": int(rules.get("gold_farm_stage") or 0)}
         if action in ("pause", "resume"):
             paused = action == "pause"
             res = bridge.call("control", paused=paused)
@@ -3634,6 +3802,194 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
         bridge.close()
 
 
+def _bench_gold_earn(bridge: Bridge) -> dict[str, float]:
+    """读取当前所有 earn_gold 公会契约进度，作为“战利品金币”的参照量。"""
+    out: dict[str, float] = {}
+    try:
+        gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+        for e in gp.get("active") or []:
+            if not isinstance(e, dict):
+                continue
+            m = bridge_service(bridge, "res://hero/guild_catalog.gd", "resolved", [e], False)
+            if isinstance(m, dict) and str(m.get("type") or "") == "earn_gold":
+                out[str(e.get("uid") or "")] = float(e.get("progress") or 0.0)
+    except BridgeError:
+        pass
+    return out
+
+
+def _bench_combat_defeated(bridge: Bridge) -> int:
+    try:
+        hits = bridge.call("tree", pattern="", depth=8).get("hits") or []
+        for h in hits:
+            if "combat_director" in str(h.get("script") or ""):
+                return int(bridge.call("node", path=h.get("path"), prop="defeated").get("value") or 0)
+    except BridgeError:
+        pass
+    return 0
+
+
+def cmd_gold_bench(args: argparse.Namespace) -> int:
+    """实测各关卡的金币每小时收益，找出最适合挂机刷金币的关卡。
+
+    游戏进入关卡时就会把本局的金币/掉落收据预生成在
+    TimedStageEconomy.run.gold_validation.receipts 里，所以不需要等几分钟通关：
+    进入关卡读取本局预计金币，再采样几秒击杀速度，就能估算金币/小时。
+    """
+    import urllib.request
+    rules = load_rules()
+    bridge = open_bridge(rules)
+    prev_paused = True
+    try:
+        ctl = bridge.call("control")
+        prev_paused = bool(ctl.get("paused"))
+        stg = bridge.call("stage")
+        highest = int(stg.get("highest_cleared") or 0)
+        status = bridge.call("status")
+        level = int(status.get("level") or 1)
+        power = float(status.get("power") or 0.0)
+        if args.stages:
+            stages: list[int] = []
+            for tok in re.split(r"[\s,]+", str(args.stages).strip()):
+                if tok.isdigit() and int(tok) not in stages:
+                    stages.append(int(tok))
+        else:
+            stages = []
+            for off in (0, 3, 7, 12, 17):
+                s = highest - off
+                if s >= 1 and s not in stages:
+                    stages.append(s)
+            xp_stage = int(rules.get("xp_farm_stage") or 0)
+            if 0 < xp_stage <= highest and xp_stage not in stages:
+                stages.append(xp_stage)
+        seconds = max(5.0, float(args.seconds))
+        print(f"金币效率实测：角色 {level} 级，最高通关 {highest} 关；"
+              f"每关进关后采样 {seconds:.0f} 秒击杀速度，用本局预生成金币收据估算金币/小时。", flush=True)
+        bridge.call("control", paused=True)
+        time.sleep(0.8)
+        results: list[dict[str, Any]] = []
+        for stage in stages:
+            if stage > highest and highest > 0:
+                print(f"  关卡 {stage}: 还没通关，跳过")
+                continue
+            try:
+                caption = str(bridge.call("call", method="boss_stage_caption",
+                                          args=[stage]).get("result") or "")
+            except BridgeError:
+                caption = ""
+            if caption:
+                print(f"  关卡 {stage}: 首领关，跳过", flush=True)
+                continue
+            _bench_go_town(bridge)
+            ok = False
+            for _ in range(2):
+                try:
+                    bridge.call("start_stage", stage=stage)
+                except BridgeError as exc:
+                    print(f"  关卡 {stage}: 出错 {exc}")
+                    ok = False
+                    break
+                t_enter = time.time()
+                while time.time() - t_enter < 18.0:
+                    st = bridge.call("stage")
+                    if int(st.get("active_level") or 0) == stage and st.get("running"):
+                        ok = True
+                        break
+                    time.sleep(0.6)
+                if ok:
+                    break
+                _bench_go_town(bridge)
+                time.sleep(0.8)
+            if not ok:
+                print(f"  关卡 {stage}: 进不去，跳过")
+                continue
+            time.sleep(1.0)
+            run = bridge.call("node", path="/root/TimedStageEconomy", prop="run").get("value") or {}
+            try:
+                if int(float(run.get("stage") or 0)) != stage:
+                    time.sleep(1.0)
+                    run = bridge.call("node", path="/root/TimedStageEconomy",
+                                      prop="run").get("value") or {}
+            except (TypeError, ValueError):
+                pass
+            recs = ((run.get("gold_validation") or {}).get("receipts") or [])
+            gold_sum = sum(float(x.get("gold") or 0.0) + float(x.get("sale_gold") or 0.0)
+                           for x in recs if isinstance(x, dict))
+            enemy_count = float(run.get("base_enemy_count") or 0.0)
+            time.sleep(2.0)
+            d0 = _bench_combat_defeated(bridge)
+            st0 = bridge.call("stage")
+            deaths0 = int(st0.get("defeats") or 0)
+            t0 = time.time()
+            while time.time() - t0 < seconds:
+                time.sleep(min(1.0, seconds - (time.time() - t0)) if seconds > 0 else 1.0)
+                if time.time() - t0 >= seconds:
+                    break
+            dt = max(1.0, time.time() - t0)
+            d1 = _bench_combat_defeated(bridge)
+            st1 = bridge.call("stage")
+            deaths_delta = int(st1.get("defeats") or 0) - deaths0
+            kills = max(0, d1 - d0)
+            kill_rate = kills / dt if dt > 0 else 0.0
+            clear_time = enemy_count / kill_rate if (enemy_count > 0 and kill_rate > 0) else 0.0
+            gph = gold_sum / clear_time * 3600.0 if clear_time > 0 else 0.0
+            row = {
+                "stage": stage, "seconds": round(dt, 1),
+                "kills": kills, "kill_rate": round(kill_rate, 3),
+                "enemy_count": int(enemy_count),
+                "gold_per_clear": round(gold_sum, 1),
+                "clear_seconds_est": round(clear_time, 1),
+                "gold_per_hour": round(gph, 1),
+                "deaths": deaths_delta,
+            }
+            results.append(row)
+            print(f"  关卡 {stage}: 约 {gph:.0f} 金/小时"
+                  f"（本局金币 {gold_sum:.0f} / {int(enemy_count)} 怪，"
+                  f"采样 {dt:.0f}s 击杀 {kills}，估算通关 {clear_time:.0f}s，阵亡 {deaths_delta}）",
+                  flush=True)
+            _bench_go_town(bridge)
+            time.sleep(0.8)
+        valid = [r for r in results
+                 if r.get("deaths", 0) == 0 and r.get("kills", 0) >= 1
+                 and r.get("enemy_count", 0) > 0 and r.get("gold_per_clear", 0) > 0
+                 and r.get("gold_per_hour", 0) > 0]
+        valid.sort(key=lambda r: r["gold_per_hour"], reverse=True)
+        print()
+        if not valid:
+            print("没有测到有效的金币数据。")
+            return 1
+        print("排名  关卡   金币/小时   本局金币   怪数   估算通关")
+        for i, r in enumerate(valid, 1):
+            print(f"  {i:>2}  {r['stage']:>4}  {r['gold_per_hour']:>10.0f}  "
+                  f"{r['gold_per_clear']:>8.0f}  {r['enemy_count']:>4}  {r['clear_seconds_est']:>7.0f}s")
+        best = int(valid[0]["stage"])
+        print(f"\n最适合刷金币的关卡：{best}（约 {valid[0]['gold_per_hour']:.0f} 金/小时）")
+        meta = {"at": time.time(), "level": level, "power": power,
+                "best_stage": best, "results": valid}
+        try:
+            gold_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
+            gold_bench_meta_file().write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        if args.apply:
+            payload = json.dumps({"action": "save",
+                                  "rules": {"gold_farm_stage": best}}).encode("utf-8")
+            try:
+                req = urllib.request.Request("http://127.0.0.1:8767/api/rules", data=payload,
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception:
+                pass
+            print(f"已把刷金币优先挂机关设为 {best}（gold_farm_stage={best}）。")
+        return 0
+    finally:
+        try:
+            if not prev_paused and not getattr(args, "no_resume", False):
+                bridge.call("control", paused=False)
+        except BridgeError:
+            pass
+        bridge.close()
+
 def cmd_guild_claim(args: argparse.Namespace) -> int:
     """立即检查并领取已完成的公会契约；遇到 Guild Seal 自动解出并提交。"""
     rules = load_rules()
@@ -4005,6 +4361,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_xp.add_argument("--apply", action="store_true", help="把最优关卡设为锁定挂机关（lock_stage）")
     p_xp.add_argument("--no-resume", action="store_true", help="结束后不自动恢复自动化（由主进程决定）")
     p_xp.set_defaults(func=cmd_xp_bench)
+
+    p_gold = sub.add_parser("gold-bench", help="实测各关金币每小时收益，选出最适合刷金币的关卡")
+    p_gold.add_argument("--stages", default="", help="候选关卡，逗号分隔；默认按最高通关自动挑 6 档")
+    p_gold.add_argument("--seconds", type=float, default=20.0, help="每关击杀速度采样秒数（默认 20）")
+    p_gold.add_argument("--apply", action="store_true", help="把最优关卡写入 gold_farm_stage")
+    p_gold.add_argument("--no-resume", action="store_true", help="结束后不自动恢复自动化（由主进程决定）")
+    p_gold.set_defaults(func=cmd_gold_bench)
 
     p_guild = sub.add_parser("guild-claim", help="领取已完成的公会契约，自动解 Guild Seal 验证")
     p_guild.add_argument("--dry-run", action="store_true", help="只检查与解验证，不提交")
