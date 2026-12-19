@@ -206,6 +206,27 @@ def load_xp_bench_meta() -> dict[str, Any]:
         return {}
 
 
+def user_pause_file() -> Path:
+    return runtime_dir() / "user_pause.flag"
+
+
+def mark_user_paused(paused: bool) -> None:
+    """记录用户手动暂停（面板按钮），避免经验重测子进程结束后擅自恢复。"""
+    try:
+        path = user_pause_file()
+        if paused:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("1", encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def user_paused() -> bool:
+    return user_pause_file().exists()
+
+
 def push_retry_file() -> Path:
     return runtime_dir() / "push_retry.json"
 
@@ -1038,6 +1059,7 @@ class Automation:
         self._museum_home_at = 0.0
         self._smart_guard_logged: set[str] = set()
         self._equip_revert_blocked: set[str] = set()
+        self._bench_max_logged = False
 
     # -- game lifecycle ---------------------------------------------------
     def supervise_game(self) -> None:
@@ -1120,13 +1142,24 @@ class Automation:
                     pass
                 return
             if STATE["paused"]:
-                if not self._paused_notice:
-                    self._paused_notice = True
-                    log_line("已暂停（游戏内按 F7 可继续）；角色回城待命")
-                    # 自动经验关重测子进程会自己控制回城/切关，别和它抢
-                    if self.bench_proc is None:
+                # 自动经验关重测子进程运行期间会临时暂停游戏；子进程结束后由
+                # 主进程收尾：如果用户没有手动按暂停，再恢复自动化，绝不覆盖用户暂停
+                if self.bench_proc is not None:
+                    rc = self.bench_proc.poll()
+                    if rc is None:
+                        return
+                    self._finish_xp_bench(rc, rules)
+                    if user_paused():
+                        self._paused_notice = True
+                        return
+                    bridge.call("control", paused=False)
+                    STATE["paused"] = False
+                else:
+                    if not self._paused_notice:
+                        self._paused_notice = True
+                        log_line("已暂停（游戏内按 F7 可继续）；角色回城待命")
                         bridge.call("home")
-                return
+                    return
             if self._paused_notice:
                 self._paused_notice = False
                 log_line("已继续挂机")
@@ -1242,24 +1275,7 @@ class Automation:
             rc = self.bench_proc.poll()
             if rc is None:
                 return True
-            self.bench_proc = None
-            if self._bench_fh is not None:
-                try:
-                    self._bench_fh.close()
-                except OSError:
-                    pass
-                self._bench_fh = None
-            meta = load_xp_bench_meta()
-            best = int(meta.get("best_stage") or 0)
-            if rc == 0 and best > 0 and int(rules.get("xp_farm_stage") or 0) != best:
-                rules["xp_farm_stage"] = best
-                try:
-                    save_rules(rules)
-                except OSError:
-                    pass
-            log_line(f"自动经验关重测完成（退出码 {rc}）：新冷却期刷经验关 = "
-                     f"{rules.get('xp_farm_stage', 0) or '最高已通关'}"
-                     f"（实测 {meta.get('best_stage', '?')} 关，详见 xp_bench_auto.log）")
+            self._finish_xp_bench(rc, rules)
             return False
         if not rules.get("auto_xp_bench"):
             return False
@@ -1277,7 +1293,22 @@ class Automation:
             return False
         level = int(status.get("level") or 1)
         power = float(status.get("power") or 0.0)
+        # 满级（required_experience_for_level == 0）时采样永远是 0 经验，
+        # 不要再反复启动经验重测子进程打断挂机
+        try:
+            need_next = int(bridge.call("call", method="required_experience_for_level",
+                                        args=[level, 0]).get("result") or 0)
+        except BridgeError:
+            need_next = 1
+        if need_next <= 0:
+            if not self._bench_max_logged:
+                self._bench_max_logged = True
+                log_line(f"角色已满级（{level} 级），不再自动重测经验关")
+            return False
+        self._bench_max_logged = False
         meta = load_xp_bench_meta()
+        if meta and now - float(meta.get("failed_at", 0) or 0) < 3600:
+            return False              # 上次重测失败，1 小时后再试
         due = False
         reason = ""
         if not meta:
@@ -1298,11 +1329,43 @@ class Automation:
         self._start_xp_bench(reason, rules)
         return self.bench_proc is not None
 
+    def _finish_xp_bench(self, rc: int, rules: dict[str, Any]) -> None:
+        """收尾经验重测子进程；失败时记录冷却，避免每 2~3 分钟反复重试。"""
+        self.bench_proc = None
+        if self._bench_fh is not None:
+            try:
+                self._bench_fh.close()
+            except OSError:
+                pass
+            self._bench_fh = None
+        meta = load_xp_bench_meta()
+        if rc == 0:
+            best = int(meta.get("best_stage") or 0)
+            if best > 0 and int(rules.get("xp_farm_stage") or 0) != best:
+                rules["xp_farm_stage"] = best
+                try:
+                    save_rules(rules)
+                except OSError:
+                    pass
+            log_line(f"自动经验关重测完成（退出码 0）：新冷却期刷经验关 = "
+                     f"{rules.get('xp_farm_stage', 0) or '最高已通关'}"
+                     f"（实测 {meta.get('best_stage', '?')} 关，详见 xp_bench_auto.log）")
+            return
+        try:
+            meta = dict(meta)
+            meta["failed_at"] = time.time()
+            xp_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
+            xp_bench_meta_file().write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        log_line(f"自动经验关重测失败（退出码 {rc}，可能已满级或采样无有效数据）："
+                 f"保留当前经验关 {rules.get('xp_farm_stage', 0) or '最高已通关'}，60 分钟后再试")
+
     def _start_xp_bench(self, reason: str, rules: dict[str, Any]) -> None:
         seconds = max(5, int(float(rules.get("xp_bench_seconds", 20))))
         base = ([sys.executable] if getattr(sys, "frozen", False)
                 else [sys.executable, str(Path(__file__).resolve())])
-        cmd = base + ["xp-bench", "--seconds", str(seconds), "--apply"]
+        cmd = base + ["xp-bench", "--seconds", str(seconds), "--apply", "--no-resume"]
         try:
             log_path = runtime_dir() / "xp_bench_auto.log"
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2634,6 +2697,7 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
             res = bridge.call("control", paused=paused)
             if paused:
                 bridge.call("home")          # stop the auto combat as well
+            mark_user_paused(paused)         # 防止经验重测子进程结束后擅自恢复
             log_line("已暂停自动化" if paused else "已继续自动化")
             return res
         if action == "stop":
@@ -3540,7 +3604,7 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
         return 0
     finally:
         try:
-            if not prev_paused:
+            if not prev_paused and not getattr(args, "no_resume", False):
                 bridge.call("control", paused=False)
         except BridgeError:
             pass
@@ -3916,6 +3980,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_xp.add_argument("--stages", default="", help="候选关卡，逗号分隔；默认按最高通关自动挑 7 档")
     p_xp.add_argument("--seconds", type=float, default=25.0, help="每关采样秒数（默认 25）")
     p_xp.add_argument("--apply", action="store_true", help="把最优关卡设为锁定挂机关（lock_stage）")
+    p_xp.add_argument("--no-resume", action="store_true", help="结束后不自动恢复自动化（由主进程决定）")
     p_xp.set_defaults(func=cmd_xp_bench)
 
     p_guild = sub.add_parser("guild-claim", help="领取已完成的公会契约，自动解 Guild Seal 验证")
