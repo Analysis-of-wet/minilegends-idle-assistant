@@ -1806,7 +1806,15 @@ class Automation:
                     if stage_ok.get(s):
                         counts[s] = counts.get(s, 0) + 1
             if counts:
-                best = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+                gold_priority = bool(rules.get("gold_priority"))
+                gold_stage = int(rules.get("gold_farm_stage", 0) or 0)
+                if gold_priority and gold_stage > 0:
+                    # 金币优先：在契约允许的关卡里选离最优金币关最近的，
+                    # 既推进契约又不明显损失金币效率
+                    order_key = lambda kv: (-kv[1], abs(kv[0] - gold_stage), kv[0])
+                else:
+                    order_key = lambda kv: (-kv[1], kv[0])
+                best = sorted(counts.items(), key=order_key)[0][0]
                 hit = [t for t in map_hunt_tasks if best in t["maps"] and stage_ok.get(best)]
                 t0 = hit[0]
                 ids = ",".join(str(t["mid"]) for t in hit)
