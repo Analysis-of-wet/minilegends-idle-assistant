@@ -68,6 +68,11 @@
   的 Sunturn Ring）不再自动尝试装备；双击 exe 时如果已有助手在后台运行，会直接
   打开现有面板页面而不是静默退出（避免“点了没窗口”）
 
+- **背包满自动清理多余锻造石**：背包接近满（≥48/50）且没有可卖/可拆装备时，
+  自动把超出保留量的锻造石堆叠通过商店 `shop_service.sell` 卖掉腾格子
+  （`auto_sell_excess_materials`，保留量 `material_keep_common=500` /
+  `material_keep_uncommon=300` / `material_keep_rare=100`）
+
 ## v0.4.14 — 修复公会封印验证“识别把握不足”
 
 - 线索分类里长宽比权重从 0.15 提到 1.0：火焰与钻石的 Dice 很接近，但火焰明显

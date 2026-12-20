@@ -95,6 +95,10 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
     "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
     "sell_interval_seconds": 20,  # 背包里可卖装备的检查间隔
+    "auto_sell_excess_materials": True,  # 背包紧张时卖多余锻造石腾格子
+    "material_keep_common": 500,    # 背包里保留的普通锻造石数量
+    "material_keep_uncommon": 300,  # 背包里保留的罕见锻造石数量
+    "material_keep_rare": 100,      # 背包里保留的稀有锻造石数量
     "auto_stage": True,      # 自动推图 / 阵亡后回退
     "defeat_back_after": 3,  # 连续阵亡几次后回退一图
     "push_stall_minutes": 3,      # 本关击杀数多久没涨就判定卡住
@@ -765,6 +769,76 @@ def museum_keep_ids(bridge: Bridge) -> set[str]:
     return set()
 
 
+def sell_excess_materials(bridge: Bridge, rules: dict[str, Any],
+                          target_free: int = 10) -> tuple[int, int]:
+    """背包快满且没有可卖/可拆装备时，把超出保留量的锻造石整组卖给商店腾格子。"""
+    if not rules.get("auto_sell_excess_materials", True):
+        return (0, 0)
+    keep_map = {
+        "Common": int(rules.get("material_keep_common", 500)),
+        "Uncommon": int(rules.get("material_keep_uncommon", 300)),
+        "Rare": int(rules.get("material_keep_rare", 100)),
+    }
+    sold_qty = 0
+    sold_ops = 0
+    for _ in range(80):
+        try:
+            st = bridge.call("status")
+            used = int(st.get("bag_used") or 0)
+            cap = int(st.get("bag_cap") or 50)
+            if cap - used >= target_free:
+                break
+            bag = bridge.call("bag").get("items") or []
+            inst = bridge.call("node", path="/root/HeroState",
+                               prop="item_instances").get("value") or {}
+        except BridgeError:
+            break
+        groups: dict[str, list[tuple[int, int, str, str]]] = {}
+        for it in bag:
+            if it.get("kind") != "material":
+                continue
+            iid = str(it.get("id") or "")
+            raw = inst.get(iid) or {}
+            tpl = str(raw.get("template") or "")
+            if not tpl.startswith("upgrade_stone_"):
+                continue
+            qty = int(raw.get("quantity") or 1)
+            rarity = str(raw.get("rarity") or it.get("rarity") or "Common")
+            name = str(it.get("name_cn") or it.get("name") or tpl)
+            groups.setdefault(tpl, []).append((int(it.get("slot") or 0), qty, rarity, name))
+        pick = None
+        for tpl, rows in groups.items():
+            rarity = rows[0][2]
+            keep_n = keep_map.get(rarity, 10 ** 9)
+            total = sum(r[1] for r in rows)
+            if total <= keep_n:
+                continue
+            for slot, qty, rar, name in sorted(rows, key=lambda r: -r[1]):
+                # 优先整组卖出（真正腾出格子）；不够整组时才部分卖
+                if total - qty >= keep_n:
+                    pick = (slot, qty, tpl, name)
+                    break
+                sell_qty = total - keep_n
+                if sell_qty > 0:
+                    pick = (slot, sell_qty, tpl, name)
+                    break
+            if pick:
+                break
+        if not pick:
+            break
+        slot, qty, tpl, name = pick
+        try:
+            res = bridge_service(bridge, "res://hero/shop_service.gd", "sell",
+                                 [int(slot), int(qty)], True)
+        except BridgeError:
+            break
+        if res is None or res is False:
+            break
+        sold_qty += qty
+        sold_ops += 1
+    return (sold_qty, sold_ops)
+
+
 def bag_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dict[str, Any]]:
     """背包里可以卖给商店的装备：稀有度不高于 cap、未锁定、非市场交易品。"""
     cap_rank = int(RARITY_ORDER.get(rarity_cap, 0))
@@ -1070,6 +1144,7 @@ class Automation:
         self._last_defeated_at = 0.0
         self._stage_requested_at = 0.0
         self.last_sell = 0.0
+        self.last_material_sell = 0.0
         self.sold_total = 0
         self._shop_path = ""
         self.last_storage_equip = 0.0
@@ -1922,6 +1997,22 @@ class Automation:
         now = time.time()
         rarity = str(rules.get("sell_rarity", "Common"))
         interval = float(rules.get("sell_interval_seconds", 20))
+
+        # 0) 背包快满时先卖多余锻造石堆叠腾格子（不打断当前关卡）
+        if (rules.get("auto_sell_excess_materials", True)
+                and now - self.last_material_sell >= interval):
+            self.last_material_sell = now
+            try:
+                st0 = bridge.call("status")
+                used0 = int(st0.get("bag_used") or 0)
+                cap0 = int(st0.get("bag_cap") or 50)
+            except BridgeError:
+                used0, cap0 = 0, 50
+            if used0 >= cap0 - 2:
+                qty, ops = sell_excess_materials(bridge, rules,
+                                                 target_free=max(8, cap0 // 5))
+                if qty:
+                    log_line(f"背包快满：卖掉多余锻造石 {qty} 个（{ops} 组），腾出背包空间")
 
         # 1) 背包里的普通装备（不打断当前关卡）
         if now - self.last_sell >= interval:

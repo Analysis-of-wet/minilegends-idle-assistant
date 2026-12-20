@@ -130,6 +130,10 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `auto_sell` | true | 自动出售普通装备换金币（背包+仓库） |
 | `sell_rarity` | Common | 卖到这一稀有度（含），默认只卖普通装备 |
 | `sell_interval_seconds` | 20 | 检查背包可卖装备的间隔 |
+| `auto_sell_excess_materials` | true | 背包快满时卖掉多余锻造石堆叠腾格子（保留量见下三项） |
+| `material_keep_common` | 500 | 背包里保留的普通锻造石数量 |
+| `material_keep_uncommon` | 300 | 背包里保留的罕见锻造石数量 |
+| `material_keep_rare` | 100 | 背包里保留的稀有锻造石数量 |
 | `auto_stage` | true | 自动推图 / 阵亡回退 |
 | `xp_farm_stage` | 0 | >0 时冷却期/挂机刷这一关（`xp-bench --apply` 设置）；0=最高已通关关 |
 | `defeat_back_after` | 3 | 连续阵亡几次回退 |
