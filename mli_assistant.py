@@ -529,6 +529,8 @@ def storage_gear_upgrades(bridge: Bridge, cache: dict[str, Any] | None = None) -
         raw = inst.get(iid)
         if not isinstance(raw, dict):
             continue
+        if bool(raw.get("sealed")) or not bool(raw.get("revealed", True)):
+            continue
         if bool(raw.get("marketable")) or bool(raw.get("tradeable")):
             continue
         req_cls = str(raw.get("required_class") or "")
@@ -2178,6 +2180,10 @@ class Automation:
             tol = abs(float(rules.get("equip_power_tolerance_pct", 0.02)))
             kept = []
             for pick in picks:
+                cand_raw0 = inst.get(str(pick.get("id")))
+                if isinstance(cand_raw0, dict) and (bool(cand_raw0.get("sealed"))
+                                                    or not bool(cand_raw0.get("revealed", True))):
+                    continue              # 未鉴定的封印装备不能直接穿
                 gain = float(pick.get("gain", 0.0) or 0.0)
                 base = max(1.0, float(pick.get("equipped_power", 0.0) or 0.0))
                 cur_raw = inst.get(str(eq.get(pick.get("kind"), "")))
@@ -3406,7 +3412,7 @@ def cmd_clean_crash(args: argparse.Namespace) -> int:
     return 0
 
 
-VERIFIED_GAME_VERSION = "1.0.4"
+VERIFIED_GAME_VERSION = "1.1.0"
 PROBE_COMMANDS = ("status", "bag", "gear", "stage", "boss_route", "trade", "museum_scan")
 
 
@@ -4459,6 +4465,15 @@ def main() -> int:
         print()
         print("要换一个实例：先关掉原来的窗口（或结束它的进程）再启动。")
         print("只是想看状态的话，用只读命令：MLIAssistant.exe status")
+        # 已经有助手在后台跑时，双击 exe 直接把现有面板在浏览器里打开，
+        # 不让用户觉得「点了没反应/没窗口」
+        url = "http://127.0.0.1:8767/"
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            print(f"已在浏览器打开现有面板：{url}")
+        except Exception:
+            pass
         return 1
 
     try:
