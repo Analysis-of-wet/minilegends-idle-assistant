@@ -29,6 +29,9 @@
 
 ### 2.1 打包版（推荐）
 
+- 发布包只从 [GitHub Releases](https://github.com/Analysis-of-wet/minilegends-idle-assistant/releases)
+  下载；每个版本带 `MLIAssistant-<版本>.zip`、`.zip.sha256` 与 `SHA256SUMS.txt`，解压前先比对
+  SHA-256（PowerShell `Get-FileHash` 或 `certutil -hashfile`），详见 README「下载与完整性校验」。
 - 解压后双击 `MLIAssistant.exe`：无控制台窗口，直接打开原生桌面窗口「Mini Legends Idle 挂机助手」。
 - 首次运行会自动查找游戏目录、备份并注入 bridge、通过 Steam 启动游戏、进入世界并打开面板；
   重复双击会把已有窗口提到前台，不再弹浏览器。

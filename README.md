@@ -102,6 +102,42 @@ MLIAssistant.exe install        注入 bridge（需先退出游戏）
 MLIAssistant.exe uninstall      还原官方 pck
 ```
 
+## 下载与完整性校验
+
+发布包只放在 GitHub Releases：<https://github.com/Analysis-of-wet/minilegends-idle-assistant/releases>
+每个版本由 GitHub Actions 从对应 `v*` 标签自动构建，并附带三个下载文件：
+
+| 文件 | 说明 |
+| --- | --- |
+| `MLIAssistant-<版本>.zip` | 完整发布包（exe、bridge 脚本、`assets/panel_icons` 真实物品贴图、文档、许可证） |
+| `MLIAssistant-<版本>.zip.sha256` | 该 zip 的 SHA-256 校验值 |
+| `SHA256SUMS.txt` | 同一份 `sha256 文件名` 记录 |
+
+收到包后建议按下面任一方式核对（哈希不一致说明下载不完整或被篡改，请重新下载）：
+
+```powershell
+# PowerShell 自带
+Get-FileHash .\MLIAssistant-0.4.16.zip -Algorithm SHA256
+Get-Content .\MLIAssistant-0.4.16.zip.sha256
+
+# 或 Windows 命令提示符
+certutil -hashfile MLIAssistant-0.4.16.zip SHA256
+```
+
+哈希一致后再解压。解压时 zip 自带的 CRC 也会检查损坏；如果解压报错，直接重新下载。
+解压后的目录里应当有：`MLIAssistant.exe`、`MLIPackTool.exe`、`live_sync_bridge.gd`、`VERSION.txt`、
+`assets\panel_icons\`（图标资源）、`docs\`（FEATURES / ARCHITECTURE / TROUBLESHOOTING）、
+`README.md`、`CHANGELOG.md`、`LICENSE`。缺文件或出现 0 字节文件就不要运行，重新下载。
+
+进阶：仓库公开，可以用 GitHub CLI 验证这个 zip 确实由本仓库的 Actions 构建（防篡改溯源）：
+
+```powershell
+gh attestation verify .\MLIAssistant-0.4.16.zip -R Analysis-of-wet/minilegends-idle-assistant
+```
+
+自行构建也一样：`powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.16` 会做同样的完整文件
+检查、隐私检查并输出 `dist\SHA256SUMS.txt`。
+
 ## 工作原理
 
 三层（参考 [Deskrawl-Assistant](https://github.com/awesomehy/Deskrawl-Assistant) 的分层思路）：
