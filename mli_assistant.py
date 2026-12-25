@@ -1545,6 +1545,10 @@ class Automation:
         self.last_material_sell = 0.0
         self.last_clean_storage = 0.0
         self._force_push_from: int | None = None
+        self._unsafe_stages: dict[int, float] = {}   # 连续阵亡过的关卡 -> 解除时间
+        self._locked_until: dict[int, float] = {}    # locked（首领次数用尽等）关卡 -> 解除时间
+        self._stage_fail_logged: dict[int, float] = {}
+        self._last_target = 0
         self._clean_storage_hold = False
         self._clean_storage_home_at = 0.0
         self._clean_storage_log = ""
@@ -1954,6 +1958,9 @@ class Automation:
         self.next_push_at = 0.0
         self.last_power = power
         self._force_push_from = None
+        self._unsafe_stages.clear()
+        self._locked_until.clear()
+        self._stage_fail_logged.clear()
         try:
             save_push_retry(0.0, power)
         except Exception:
@@ -2267,8 +2274,9 @@ class Automation:
             return False
         highest = int(stg.get("highest_cleared") or 0)
         difficulty = int(stg.get("difficulty") or 0)
-        if highest < 10:
-            return False              # 新难度关卡太少，先推图；实测需至少 10 关候选
+        # 新难度只通了几关也能测（关卡逐关解锁，候选按最高已通关取，避开首领关）
+        if max_accessible_stage(bridge, highest) < 2:
+            return False
         level = int(status.get("level") or 1)
         power = float(status.get("power") or 0.0)
         asc = hero_ascension(bridge)
@@ -2946,7 +2954,12 @@ class Automation:
         """自动狩猎：挑离升阶最近、且有待刷关卡的物种，返回要去刷的关卡号（0=不换关）。"""
         now = time.time()
         if now - self._hunt_check_at < 120 and self._hunt_stage:
-            return self._hunt_stage
+            st = self._hunt_stage
+            if (self._unsafe_stages.get(st, 0.0) <= now
+                    and self._locked_until.get(st, 0.0) <= now):
+                return st
+            self._hunt_stage = 0
+            self._hunt_check_at = 0.0
         self._hunt_check_at = now
         index = self._hunt_stage_index(bridge)
         if not index:
@@ -2960,7 +2973,9 @@ class Automation:
             if rem > 800:
                 break                     # 剩下的离升阶更远，先不管
             stages = [st for st in index.get(sp, [])
-                      if st <= highest_cleared and self._hunt_can_enter(bridge, st)]
+                      if st <= highest_cleared and self._hunt_can_enter(bridge, st)
+                      and self._unsafe_stages.get(st, 0.0) <= now
+                      and self._locked_until.get(st, 0.0) <= now]
             if not stages:
                 continue
             cands.append((rem, sp, max(stages)))
@@ -3356,6 +3371,44 @@ class Automation:
             log_line(f"公会契约领取失败：{exc}")
         time.sleep(1.8)
 
+    def _pick_safe_farm_stage(self, bridge: Bridge, cleared: int, now: float) -> int:
+        """挑一个当前能稳定挂机的已通关关卡（非首领、可进入、近期没连续阵亡/锁定）。
+
+        新难度里“最高已通关关”可能是首领关（次数用完 locked），也可能本身会
+        连续阵亡；回退时不能原地回退到同一关，要往下找真正安全的关。
+        """
+        for s in range(min(107, max(1, cleared)), 0, -1):
+            if self._unsafe_stages.get(s, 0.0) > now:
+                continue
+            if self._locked_until.get(s, 0.0) > now:
+                continue
+            try:
+                cap = str(bridge.call("call", method="boss_stage_caption",
+                                      args=[s]).get("result") or "")
+                can = bool(bridge.call("call", method="can_enter_stage",
+                                       args=[s]).get("result"))
+            except BridgeError:
+                continue
+            if cap or not can:
+                continue
+            return s
+        return 0
+
+    def _stage_usable(self, bridge: Bridge, s: int, now: float) -> bool:
+        """这关能不能作为刷图/挂机目标：非首领、可进入、最近没被标记不安全/锁定。"""
+        if s <= 0:
+            return False
+        if self._unsafe_stages.get(s, 0.0) > now:
+            return False
+        if self._locked_until.get(s, 0.0) > now:
+            return False
+        try:
+            cap = str(bridge.call("call", method="boss_stage_caption", args=[s]).get("result") or "")
+            can = bool(bridge.call("call", method="can_enter_stage", args=[s]).get("result"))
+        except BridgeError:
+            return False
+        return (not cap) and can
+
     def _shop(self, bridge: Bridge) -> str:
         """商店节点路径（缓存；场景重载后节点名可能变化，这里会重新查找）。"""
         if self._shop_path:
@@ -3700,15 +3753,18 @@ class Automation:
             bridge.call("settings", value=True)
             log_line("已开启游戏自带的「阵亡后重复已通关关卡」")
 
-        safe = max(1, cleared)            # the stage we farm
         xp_stage = int(rules.get("xp_farm_stage", 0) or 0)
-        # 经验关实测选出的关卡需已在当前难度通关（关卡是按通关进度逐关解锁的）
-        farm_set = bool(0 < xp_stage <= cleared)
+        # 经验关要已在当前难度通关且当前确实可打（非首领/未被锁/没连续阵亡）
+        farm_set = bool(0 < xp_stage <= cleared and self._stage_usable(bridge, xp_stage, now))
+        safe_farm = self._pick_safe_farm_stage(bridge, cleared, now)
         if farm_set:
             farm = xp_stage               # xp-bench 选出的高效率刷经验关
+        elif safe_farm > 0:
+            farm = safe_farm
         else:
-            farm = safe
+            farm = max(1, cleared)
         frontier = (cleared + 1) if cleared < 107 else 0   # 已通 107 就不再推下一关
+        frontier_blocked = bool(frontier) and self._locked_until.get(frontier, 0.0) > now
         if self._force_push_from is not None and (cleared > self._force_push_from or not frontier):
             self._force_push_from = None
         if now < self._guild_sync_hold_until:
@@ -3717,14 +3773,16 @@ class Automation:
         guild_stage = self.guild_task_stage if not lock_stage else 0
         gold_priority = bool(rules.get("gold_priority"))
         gold_stage = int(rules.get("gold_farm_stage", 0) or 0)
-        gold_stage_ok = 0 < gold_stage <= cleared
+        gold_stage_ok = (0 < gold_stage <= cleared
+                         and self._stage_usable(bridge, gold_stage, now))
         gold_fallback = gold_stage if gold_stage_ok else farm
-        # 切到新难度后旧难度的金币关号还没解锁：先按正常模式推图，不要原地刷最低关
+        # 切到新难度后旧难度的金币关号还没解锁：先按正常模式挂机/推图，等实测
         gold_mode = gold_priority and gold_stage_ok
         if gold_priority and not gold_stage_ok:
             if not self._gold_wait_logged:
                 self._gold_wait_logged = True
-                log_line(f"刷金币优先：金币关 {gold_stage or '未实测'} 在当前难度尚未解锁/未实测，先正常推图")
+                log_line(f"刷金币优先：金币关 {gold_stage or '未实测'} 暂不可用"
+                         "（未实测/已解锁/被标记不安全），先正常挂机并自动实测")
         else:
             self._gold_wait_logged = False
 
@@ -3791,19 +3849,48 @@ class Automation:
         if self._boss_pending:
             return          # 巡回正在启动，别去打扰
 
-        # died three times on the frontier -> go back to farming, try later
-        if self.defeats >= int(rules.get("defeat_back_after", 3)):
+        # 连续阵亡：区分“推图关卡失败”和“挂机/狩猎关卡本身打不过”
+        back_after = int(rules.get("defeat_back_after", 3))
+        if self.defeats >= back_after:
+            died_stage = active if active > 0 else (self._last_target or run_stage)
+            was_pushing = bool(self.pushing) and (not frontier or self._last_target == frontier)
             self.defeats = 0
             self.pushing = False
             self._force_push_from = None
             self.last_power = power
-            self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
-            save_push_retry(self.next_push_at, self.last_power)
             bridge.call("auto", auto_advance=False, auto_repeat=True)
-            fallback = gold_fallback if gold_mode else farm
-            if fallback == farm and farm_set and farm != frontier:
-                # 连续阵亡就发生在经验关本身：说明这关实测安全但实战打不过，
-                # 清空经验关设置回到最高已通关，避免死循环
+            if was_pushing:
+                self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
+                save_push_retry(self.next_push_at, self.last_power)
+                fallback = gold_fallback if gold_mode else farm
+                if fallback == farm and farm_set and farm != frontier:
+                    # 经验关本身连续阵亡：清空经验关设置，改去真正安全的关卡
+                    rules["xp_farm_stage"] = 0
+                    try:
+                        save_rules(rules)
+                    except OSError:
+                        pass
+                    STATE["rules"] = rules
+                    farm_set = False
+                    sf = self._pick_safe_farm_stage(bridge, cleared, now)
+                    farm = sf if sf > 0 else max(1, cleared)
+                    fallback = farm
+                    log_line(f"经验关连续阵亡，已清空经验挂机关，改回安全关卡（{farm} 关）")
+                # 推图失败进入冷却：立刻让被延迟的自动实测（金币优先 / 经验关）接手
+                if rules.get("gold_priority"):
+                    self.last_gold_bench_check = 0.0
+                if rules.get("auto_xp_bench"):
+                    self.last_bench_check = 0.0
+                self._stage_requested_at = now
+                self._last_target = fallback
+                bridge.call("start_stage", stage=fallback)
+                log_line(f"连续 {back_after} 次阵亡 -> 回退关卡 {fallback} 挂机，"
+                         f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
+                return
+            # 挂机关/狩猎目标本身连续阵亡：不能原地回退到同一关，标记不安全并换更低的关
+            if died_stage > 0:
+                self._unsafe_stages[died_stage] = now + 3600.0
+            if xp_stage > 0 and died_stage == xp_stage:
                 rules["xp_farm_stage"] = 0
                 try:
                     save_rules(rules)
@@ -3811,13 +3898,30 @@ class Automation:
                     pass
                 STATE["rules"] = rules
                 farm_set = False
-                farm = max(1, cleared)
-                fallback = farm
-                log_line(f"经验关连续阵亡，已清空经验挂机关，改回最高已通关（{farm} 关）")
+                log_line(f"经验关 {died_stage} 连续阵亡，已清空经验挂机关")
+            if died_stage > 0 and int(rules.get("gold_farm_stage") or 0) == died_stage:
+                rules["gold_farm_stage"] = 0
+                try:
+                    save_rules(rules)
+                except OSError:
+                    pass
+                STATE["rules"] = rules
+                self.last_gold_bench_check = 0.0
+                log_line(f"金币关 {died_stage} 连续阵亡，已清空金币挂机关，准备重新实测")
+            new_farm = self._pick_safe_farm_stage(bridge, cleared, now)
+            if new_farm <= 0:
+                new_farm = max(1, cleared - 1) if cleared > 1 else 1
+            if new_farm == died_stage and cleared > 1:
+                new_farm = max(1, cleared - 1)
+            # 连挂机关都打不过，短时间内也别急着去试更难的下一关
+            self.next_push_at = max(self.next_push_at,
+                                    now + float(rules.get("push_retry_minutes", 120)) * 60.0)
+            save_push_retry(self.next_push_at, power)
             self._stage_requested_at = now
-            bridge.call("start_stage", stage=fallback)
-            log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {fallback} 挂机，"
-                     f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
+            self._last_target = new_farm
+            bridge.call("start_stage", stage=new_farm)
+            log_line(f"关卡 {died_stage} 连续 {back_after} 次阵亡 -> 标记为不安全 1 小时，"
+                     f"改去关卡 {new_farm} 挂机")
             return
 
         # 冷却期内战力明显上涨（飞升后从 1 级重新练级时涨得很快）就提前再试推图。
@@ -3856,6 +3960,9 @@ class Automation:
             # 开了自动狩猎时优先去能推进狩猎图鉴升阶的关卡刷物种。
             hunt = self.hunt_pick_stage(bridge, rules, cleared) if rules.get("auto_hunt", True) else 0
             target = hunt or farm
+        elif frontier_blocked:
+            # 下一关暂时进不去（例如首领关次数用完 locked）：先挂安全关，等解锁
+            target = farm
         elif (farm_set and self.last_power > 0 and gain_need > 1.0
               and power < self.last_power * gain_need):
             # 经验效率优先：既然经验关实测选出了当前效率最高的关卡（xp_farm_stage），
@@ -3881,9 +3988,15 @@ class Automation:
                         self._last_defeated = -1
                         self._last_defeated_at = now
                         self._force_push_from = None
+                        self.pushing = False
                         self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
                         save_push_retry(self.next_push_at, self.last_power)
+                        if rules.get("gold_priority"):
+                            self.last_gold_bench_check = 0.0
+                        if rules.get("auto_xp_bench"):
+                            self.last_bench_check = 0.0
                         bridge.call("auto", auto_advance=False, auto_repeat=True)
+                        self._last_target = farm
                         bridge.call("start_stage", stage=farm)
                         return
 
@@ -3898,10 +4011,11 @@ class Automation:
 
         # Nothing is running any more (the stage was cleared or we died) or
         # we are on the wrong stage -> move on.
-        bridge.call("auto", auto_repeat=True, auto_advance=(target == frontier))
+        bridge.call("auto", auto_repeat=True, auto_advance=(target == frontier and not frontier_blocked))
         res = bridge.call("start_stage", stage=target)
         self.last_push = now
         self._stage_requested_at = now
+        self._last_target = target
         if res.get("ok"):
             if target == frontier:
                 self.pushing = True
@@ -3912,14 +4026,31 @@ class Automation:
                 log_line(f"挂机关卡 {target}")
         else:
             err = str(res.get("error") or "")
-            log_line(f"无法开始关卡 {target}：{err}")
             if "locked" in err.lower():
-                # 这关现在进不去（如首领次数用完的 76 关）：拉黑并立刻换狩猎目标
+                # 这关现在进不去（典型：首领关挑战次数用完）：记住 10 分钟内别再撞，
+                # 日志限频一次/分钟，并立刻改去安全的已通关关，不原地每 5 秒重试
+                self._locked_until[target] = now + 600.0
                 self._hunt_bad_stages.add(target)
                 self._hunt_can_cache[target] = False
                 self._hunt_stage = 0
                 self._hunt_check_at = 0.0
                 self._hunt_species_stages = None
+                if target == frontier:
+                    self.next_push_at = max(self.next_push_at, now + 600.0)
+                    save_push_retry(self.next_push_at, self.last_power)
+                if now - self._stage_fail_logged.get(target, 0.0) > 60:
+                    self._stage_fail_logged[target] = now
+                    log_line(f"关卡 {target} 当前进不去（locked，可能是首领次数用完），稍后再试")
+                alt = farm if (farm != target and self._stage_usable(bridge, farm, now)) else 0
+                if not alt:
+                    alt = self._pick_safe_farm_stage(bridge, cleared, now)
+                if alt > 0 and alt != target:
+                    self._stage_requested_at = now
+                    self._last_target = alt
+                    bridge.call("start_stage", stage=alt)
+                    log_line(f"改去关卡 {alt} 挂机")
+            else:
+                log_line(f"无法开始关卡 {target}：{err}")
 
     def _inventory_hud(self, bridge: Bridge) -> str:
         """背包界面节点路径（调用它自己的装备方法，等价于玩家手动点“装备”）。"""
@@ -5200,6 +5331,11 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
                         pass
             save_rules(rules)
             STATE["rules"] = rules
+            if CURRENT_AUTO is not None:
+                try:
+                    CURRENT_AUTO.last_gold_bench_check = 0.0
+                except Exception:
+                    pass
             log_line("刷金币优先：开启，自动实测最优刷金币关卡" if enabled else "刷金币优先：关闭，恢复正常挂机")
             return {"ok": True, "gold_priority": enabled,
                     "gold_farm_stage": int(rules.get("gold_farm_stage") or 0)}
@@ -6232,13 +6368,18 @@ def cmd_gold_bench(args: argparse.Namespace) -> int:
                     stages.append(int(tok))
         else:
             stages = []
-            for off in (0, 3, 7, 12, 17):
-                s = highest - off
-                if s >= 1 and s not in stages:
+
+            def add_stage(s: int) -> None:
+                if 1 <= s <= highest and s not in stages:
                     stages.append(s)
+
+            for off in (0, 3, 7, 12, 17):
+                add_stage(highest - off)
+            for s in (highest // 2, 5, 3, 1):
+                add_stage(s)
             xp_stage = int(rules.get("xp_farm_stage") or 0)
-            if 0 < xp_stage <= highest and xp_stage not in stages:
-                stages.append(xp_stage)
+            if 0 < xp_stage <= highest:
+                add_stage(xp_stage)
         seconds = max(5.0, float(args.seconds))
         print(f"金币效率实测：角色 {level} 级，最高通关 {highest} 关；"
               f"每关进关后采样 {seconds:.0f} 秒击杀速度，用本局预生成金币收据估算金币/小时。", flush=True)
@@ -6248,6 +6389,14 @@ def cmd_gold_bench(args: argparse.Namespace) -> int:
         for stage in stages:
             if stage > highest and highest > 0:
                 print(f"  关卡 {stage}: 还没通关，跳过")
+                continue
+            try:
+                can = bool(bridge.call("call", method="can_enter_stage",
+                                       args=[stage]).get("result"))
+            except BridgeError:
+                can = False
+            if not can:
+                print(f"  关卡 {stage}: 当前进不去，跳过", flush=True)
                 continue
             try:
                 caption = str(bridge.call("call", method="boss_stage_caption",
