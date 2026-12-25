@@ -22,6 +22,13 @@ import sys
 import zlib
 from pathlib import Path
 
+# Windows CI 的默认 stdout 可能是 cp1252，打印中文会 UnicodeEncodeError
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 ROOT = Path(__file__).resolve().parent
 
 # 这些是"我们自己"的痕迹，任何一条出现都算泄露
