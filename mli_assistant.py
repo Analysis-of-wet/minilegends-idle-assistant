@@ -93,10 +93,11 @@ DEFAULT_RULES: dict[str, Any] = {
     "equip_smart": True,     # 战力不降但实际输出/被动明显更好的装备也自动换
     "equip_power_tolerance_pct": 0.0,   # 智能换装允许的战力回撤比例（默认 0，绝不接受战力下降）
     "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
+    "auto_clean_storage": True,  # 占用高时把仓库里低稀有度旧装备取出卖给商店腾出仓库
     "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
     "sell_interval_seconds": 20,  # 背包里可卖装备的检查间隔
     "auto_sell_excess_materials": True,  # 背包紧张时卖多余锻造石腾格子
-    "material_keep_common": 500,    # 背包里保留的普通锻造石数量
+    "material_keep_common": 1000,   # 背包里保留的普通锻造石数量（10 组 × 100）
     "material_keep_uncommon": 300,  # 背包里保留的罕见锻造石数量
     "material_keep_rare": 100,      # 背包里保留的稀有锻造石数量
     "auto_stage": True,      # 自动推图 / 阵亡后回退
@@ -108,12 +109,109 @@ DEFAULT_RULES: dict[str, Any] = {
     "xp_farm_stage": 0,      # >0 时冷却期/挂机改刷这一关（xp-bench 选出）；0=最高已通关
     "auto_xp_bench": False,  # 等级/战力明显变化后自动重跑 xp-bench 并应用最优关
     "xp_bench_seconds": 20,  # 自动重测时每关采样秒数
+    "auto_hunt": True,       # 冷却挂机时自动去能推进狩猎图鉴物种升阶的关卡刷怪
+    "auto_difficulty": True, # 当前难度通关 107 且更高难度已解锁时自动切换难度
     "gold_priority": False,  # 刷金币优先：跳过推图/首领巡回，持续刷金币效率最高的关卡
     "gold_farm_stage": 0,    # 金币优先模式挂机关卡（gold-bench 实测选出）
     "gold_bench_seconds": 20,  # 自动金币关实测每关采样秒数
+    "auto_ascend": False,    # 等级封顶且金币/飞升石足够时自动回城飞升（走游戏自带飞升流程）
+    "auto_guild_upgrade": True,  # 用公会代币把已解锁的永久能力升级点满
+    "guild_upgrade_interval_seconds": 60,  # 检查公会能力升级的间隔
+    "auto_mail_claim": True,     # 定期刷新邮箱并领取未领邮件（公会契约阶段奖励等）
+    "mail_check_interval_seconds": 180,    # 检查/领取邮箱的间隔
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
+    "auto_open_panel": False,  # run 模式是否自动打开浏览器面板（双击 exe 走原生窗口，不需要浏览器）
 }
+
+HUNT_SPECIES_NAMES: dict[str, str] = {
+    "alpha_boar": "Tuskcrown Boar",
+    "ancrail": "Aetherstone Sentinel",
+    "aristider": "Glacierclub Brute",
+    "ascuash": "Obsidian Emberling",
+    "averaska": "Frostwing Raptor",
+    "blue_slime": "Dewdrop Slime",
+    "blue_slime_76": "Dewdrop Slime",
+    "blue_slime_roots": "Dewdrop Slime",
+    "boar": "Bristleback Boar",
+    "boreal_serpent": "Aurorafang Serpent",
+    "bragmar": "Magmaeye Brute",
+    "cenizar": "Cinderveil Wraith",
+    "cheeorn": "Stormhorn Ram",
+    "corzarraiz": "Rootcrown Stag",
+    "crabgerlo": "Abyssclaw Crab",
+    "crimson_spider": "Bloodsilk Spider",
+    "croker": "Ironjaw Crocodile",
+    "cursed_bee": "Hexsting Wasp",
+    "cyclops": "One-Eye Ravager",
+    "dark_snow_wolf": "Duskfrost Wolf",
+    "dobberus": "Twinfang Hellhound",
+    "drankanto": "Ashenwing Tyrant",
+    "elemtice": "Winterheart Colossus",
+    "ent": "Oldbark Guardian",
+    "enthree": "Hollowheart Elder",
+    "escarabroble": "Oakshield Beetle",
+    "esporon": "Blightcap Shroom",
+    "farolin": "Wispflame Lantern",
+    "forest_shark": "Briarfin Devourer",
+    "forest_shark_minion": "Briarfin Pup",
+    "forest_tarantula": "Mossfang Tarantula",
+    "frost_mantis": "Rimescythe Mantis",
+    "ghoul": "Gravefeast Ghoul",
+    "giant_bat": "Nightveil Bat",
+    "giant_earthworm": "Earthmaw Worm",
+    "giant_earthworm_desert": "Sandcoil Worm",
+    "giant_earthworm_guard": "Ironcoil Worm",
+    "giant_earthworm_roots": "Rootcoil Worm",
+    "goblin": "Scrapblade Goblin",
+    "goblin_elite": "Ironfang Chieftain",
+    "great_guard": "Elderwood Warden",
+    "green_slime": "Mossdrop Slime",
+    "green_slime_76": "Mossdrop Slime",
+    "green_slime_roots": "Mossdrop Slime",
+    "grey_rat": "Dusktail Rat",
+    "gussnar": "Dunemaw Burrower",
+    "ice_bastion": "Frostshell Bastion",
+    "king_cobra": "Dunecrown Cobra",
+    "king_cobra_small": "Dunecrown Hatchling",
+    "latroger": "Mossjaw Salamander",
+    "mamoohresth": "Rimehorn Mammoth",
+    "mantle": "Wraithfin Ray",
+    "marquesa": "Silkwing Moth",
+    "mini_stone_golem": "Runestone Golem",
+    "molelopo": "Sporeclaw Mole",
+    "mutant_bee": "Blightwing Wasp",
+    "mutant_wolf": "Blightfang Wolf",
+    "mutant_wolf_guard": "Blightfang Wolf",
+    "obeliceks": "Frostspire Overlord",
+    "peekee": "Needlethorn Cactus",
+    "purple_slime": "Amethyst Slime",
+    "purple_slime_76": "Amethyst Slime",
+    "purple_slime_roots": "Amethyst Slime",
+    "purple_slime_small": "Amethyst Droplet",
+    "purple_slime_small_76": "Amethyst Droplet",
+    "rey_slime": "Gelcrown Monarch",
+    "rey_slime_purple": "Royal Amethyst Slime",
+    "rey_slime_small": "Royal Amethyst Droplet",
+    "rocke": "Stonegaze Cyclops",
+    "sandstorm": "Dunewind Revenant",
+    "scoripion": "Azuresting Scorpion",
+    "skeleton": "Bonebound Warrior",
+    "skeleton_archer": "Bonebound Archer",
+    "snow_gorilla": "Frostknuckle Ape",
+    "snuling": "Snowstone Hurler",
+    "spider": "Venomfang Spider",
+    "spiderest": "Jadeweb Matriarch",
+    "spiderest_hatchling": "Jadeweb Hatchling",
+    "theembr": "Embercore Brazier",
+    "troll": "Boulderhide Troll",
+    "warg": "Bloodfang Warg",
+    "young_orc": "Ironhide Whelp",
+    "zombie": "Rotwalker",
+}
+
+
+CURRENT_AUTO: Any = None  # 当前正在运行的 Automation 实例（面板暂停时用它中止重测子进程）
 
 # 运行时状态（面板与自动化共享）
 STATE: dict[str, Any] = {
@@ -225,6 +323,111 @@ def load_gold_bench_meta() -> dict[str, Any]:
         return {}
 
 
+def panel_icons_dir() -> Path:
+    """物品图标图集目录（随 exe 放在同级 assets/panel_icons，或运行时目录）。"""
+    base = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+    cand = base / "assets" / "panel_icons"
+    if cand.is_dir():
+        return cand
+    return runtime_dir() / "panel_icons"
+
+
+def difficulty_state_file() -> Path:
+    return runtime_dir() / "difficulty_state.json"
+
+
+def load_saved_difficulty() -> int | None:
+    try:
+        data = json.loads(difficulty_state_file().read_text(encoding="utf-8"))
+        return int(data.get("difficulty"))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save_difficulty(diff: int) -> None:
+    try:
+        path = difficulty_state_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"difficulty": int(diff), "at": time.time()}),
+                        encoding="utf-8")
+    except OSError:
+        pass
+
+
+def hunting_rosters_file() -> Path:
+    return runtime_dir() / "hunting_rosters.json"
+
+
+def load_hunting_rosters() -> dict[int, dict[str, int]]:
+    """关卡 -> 刷怪物种构成（{stage: {species: 数量}}），供自动狩猎选关。"""
+    try:
+        data = json.loads(hunting_rosters_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    raw = data.get("rosters") if isinstance(data, dict) and isinstance(data.get("rosters"), dict) else data
+    out: dict[int, dict[str, int]] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                stage = int(k)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(v, dict):
+                comp: dict[str, int] = {}
+                for sp, n in v.items():
+                    try:
+                        comp[str(sp)] = int(float(n))
+                    except (TypeError, ValueError):
+                        continue
+                if comp:
+                    out[stage] = comp
+    return out
+
+
+def save_hunting_rosters(rosters: dict[int, dict[str, int]]) -> None:
+    try:
+        path = hunting_rosters_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"rosters": {str(k): v for k, v in rosters.items()}},
+                                   ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def museum_bad_orders_file() -> Path:
+    return runtime_dir() / "museum_bad_orders.json"
+
+
+def load_museum_bad_orders() -> dict[str, float]:
+    """已确认服务器不认的博物馆展品冷却（跨重启保留，避免恢复/重启后又逐个等 12 秒）。"""
+    try:
+        data = json.loads(museum_bad_orders_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    now = time.time()
+    out: dict[str, float] = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            try:
+                exp = float(v)
+            except (TypeError, ValueError):
+                continue
+            if exp > now:
+                out[str(k)] = exp
+    return out
+
+
+def save_museum_bad_orders(bad: dict[str, float]) -> None:
+    now = time.time()
+    try:
+        path = museum_bad_orders_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({k: v for k, v in bad.items() if v > now},
+                                   ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def user_pause_file() -> Path:
     return runtime_dir() / "user_pause.flag"
 
@@ -250,20 +453,24 @@ def push_retry_file() -> Path:
     return runtime_dir() / "push_retry.json"
 
 
-def load_push_retry() -> float:
-    """上次回退挂机排的下次推图时间；助手重启后继续生效。"""
+def load_push_retry() -> tuple[float, float]:
+    """上次回退挂机排的下次推图时间和当时的战力；助手重启后继续生效。"""
     try:
         data = json.loads(push_retry_file().read_text(encoding="utf-8"))
-        return float(data.get("next_push_at", 0.0))
+        return (float(data.get("next_push_at", 0.0)),
+                float(data.get("power", 0.0) or 0.0))
     except (OSError, ValueError, TypeError):
-        return 0.0
+        return 0.0, 0.0
 
 
-def save_push_retry(next_push_at: float) -> None:
+def save_push_retry(next_push_at: float, power: float | None = None) -> None:
     try:
         path = push_retry_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"next_push_at": next_push_at}), encoding="utf-8")
+        if power is None:
+            power = load_push_retry()[1]
+        path.write_text(json.dumps({"next_push_at": next_push_at, "power": power}),
+                        encoding="utf-8")
     except OSError:
         pass
 
@@ -352,10 +559,19 @@ def open_bridge(rules: dict[str, Any]) -> Bridge:
     return bridge
 
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _run_hidden(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    """隐藏窗口地跑系统命令，避免无控制台 exe 里闪出 cmd 窗口。"""
+    kwargs.setdefault("creationflags", _NO_WINDOW)
+    return subprocess.run(cmd, **kwargs)  # type: ignore[call-overload]
+
+
 def game_running() -> bool:
     try:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}"],
-                             capture_output=True, text=True).stdout
+        out = _run_hidden(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}"],
+                          capture_output=True, text=True).stdout
         return GAME_EXE.lower() in out.lower()
     except OSError:
         return False
@@ -367,7 +583,7 @@ def launch_game() -> bool:
         return True
     except Exception:
         try:
-            subprocess.run(["cmd", "/c", "start", "", STEAM_URI], capture_output=True)
+            _run_hidden(["cmd", "/c", "start", "", STEAM_URI], capture_output=True)
             return True
         except Exception:
             return False
@@ -375,7 +591,7 @@ def launch_game() -> bool:
 
 def kill_game() -> None:
     try:
-        subprocess.run(["taskkill", "/F", "/IM", GAME_EXE], capture_output=True)
+        _run_hidden(["taskkill", "/F", "/IM", GAME_EXE], capture_output=True)
     except OSError:
         pass
     clear_crash_reports()
@@ -769,18 +985,66 @@ def museum_keep_ids(bridge: Bridge) -> set[str]:
     return set()
 
 
+STONE_ORDER = (
+    "upgrade_stone_common",
+    "upgrade_stone_uncommon",
+    "upgrade_stone_rare",
+    "upgrade_stone_epic",
+    "upgrade_stone_legendary",
+)
+
+
+def live_materials(bridge: Bridge, bag: list[dict[str, Any]],
+                   storage: list[dict[str, Any]]) -> dict[str, int]:
+    """按背包+仓库里的实际堆叠汇总锻造石数量（含 Steam 来源、全部稀有度）。
+
+    bridge.status 的 materials 取自 forge_hud._available_materials，只算本地
+    锻造石且只有前三种，会漏掉 Steam 堆叠（例如稀有 98、史诗 98、传奇 7）。
+    """
+    ids: set[str] = set()
+    for item in list(bag) + list(storage):
+        iid = str(item.get("id") or "")
+        if iid:
+            ids.add(iid)
+    if not ids:
+        return {}
+    inst = bridge.call("node", path="/root/HeroState",
+                       prop="item_instances").get("value") or {}
+    if not isinstance(inst, dict):
+        return {}
+    sums: dict[str, int] = {}
+    for iid in ids:
+        data = inst.get(iid)
+        if not isinstance(data, dict):
+            continue
+        tpl = str(data.get("template") or data.get("definition_id") or "")
+        if not tpl.startswith("upgrade_stone_"):
+            continue
+        try:
+            qty = int(float(data.get("quantity") or 1))
+        except (TypeError, ValueError):
+            qty = 1
+        sums[tpl] = sums.get(tpl, 0) + max(1, qty)
+    out: dict[str, int] = {tpl: int(sums.get(tpl, 0)) for tpl in STONE_ORDER}
+    for tpl, qty in sums.items():
+        if tpl not in out:
+            out[tpl] = int(qty)
+    return out
+
+
 def sell_excess_materials(bridge: Bridge, rules: dict[str, Any],
                           target_free: int = 10) -> tuple[int, int]:
     """背包快满且没有可卖/可拆装备时，把超出保留量的锻造石整组卖给商店腾格子。"""
     if not rules.get("auto_sell_excess_materials", True):
         return (0, 0)
     keep_map = {
-        "Common": int(rules.get("material_keep_common", 500)),
+        "Common": int(rules.get("material_keep_common", 1000)),
         "Uncommon": int(rules.get("material_keep_uncommon", 300)),
         "Rare": int(rules.get("material_keep_rare", 100)),
     }
     sold_qty = 0
     sold_ops = 0
+    failed_tpl: set[str] = set()
     for _ in range(80):
         try:
             st = bridge.call("status")
@@ -800,7 +1064,10 @@ def sell_excess_materials(bridge: Bridge, rules: dict[str, Any],
             iid = str(it.get("id") or "")
             raw = inst.get(iid) or {}
             tpl = str(raw.get("template") or "")
-            if not tpl.startswith("upgrade_stone_"):
+            if not tpl.startswith("upgrade_stone_") or tpl in failed_tpl:
+                continue
+            # Steam 在线库存物品本地商店卖不掉（返回 "This item cannot be sold"），跳过
+            if str(raw.get("economy_origin") or "") == "server_steam":
                 continue
             qty = int(raw.get("quantity") or 1)
             rarity = str(raw.get("rarity") or it.get("rarity") or "Common")
@@ -832,8 +1099,14 @@ def sell_excess_materials(bridge: Bridge, rules: dict[str, Any],
                                  [int(slot), int(qty)], True)
         except BridgeError:
             break
-        if res is None or res is False:
-            break
+        # 游戏成功返回字符串 "Sold"；失败可能是 False/None 或 "This item cannot be sold"
+        if isinstance(res, str):
+            ok_sale = res.strip().lower() == "sold"
+        else:
+            ok_sale = bool(res)
+        if not ok_sale:
+            failed_tpl.add(tpl)       # 卖不掉就跳过整类，别在同一种石头上死循环
+            continue
         sold_qty += qty
         sold_ops += 1
     return (sold_qty, sold_ops)
@@ -894,6 +1167,111 @@ def storage_sell_targets(bridge: Bridge, rarity_cap: str = "Common") -> list[dic
             continue
         out.append(item)
     return out
+
+
+def storage_clean_targets(bridge: Bridge, rarity_cap: str = "Uncommon",
+                          inst: dict[str, Any] | None = None,
+                          exclude: set[str] | None = None) -> list[dict[str, Any]]:
+    """仓库里可以清理掉换钱的旧装备（稀有度不超过 rarity_cap、本地掉落）。
+
+    仓库没有分解入口、商店也只收背包物品，所以清理方式是回城取出再卖给商店。
+    按稀有度、物品等级从低到高排序，先清最没用的。
+    """
+    cap_rank = int(RARITY_ORDER.get(rarity_cap, 1))
+    keep_rank = int(RARITY_ORDER.get("Epic", 3))
+    items = bridge.call("storage").get("items") or []
+    keep_ids = museum_keep_ids(bridge)
+    if inst is None:
+        try:
+            inst = bridge.call("node", path="/root/HeroState",
+                               prop="item_instances").get("value") or {}
+        except BridgeError:
+            inst = {}
+    out: list[dict[str, Any]] = []
+    for item in items:
+        kind = str(item.get("kind") or "")
+        if kind in NOT_EQUIPMENT_KINDS:
+            continue
+        iid = str(item.get("id") or "")
+        if not iid or iid.startswith("steam_"):
+            continue                     # Steam 来源物品本地商店卖不掉
+        if exclude and iid in exclude:
+            continue
+        rank = int(RARITY_ORDER.get(str(item.get("rarity") or ""), 9))
+        # 只看「本来就在分解上限以内」且低于保留档的装备，绝不碰 Epic 及以上
+        if rank > cap_rank or rank >= keep_rank:
+            continue
+        if item.get("locked") or iid in keep_ids:
+            continue
+        raw = inst.get(iid)
+        if isinstance(raw, dict):
+            if int(raw.get("forge_level", 0) or 0) > 0:
+                continue                 # 强化过的装备不动
+            if int(raw.get("stellar_level", 0) or 0) > 0:
+                continue
+            if str(raw.get("economy_origin") or "") == "server_steam":
+                continue
+            if bool(raw.get("sealed")) or raw.get("revealed") is False:
+                continue                 # 未鉴定/封印的不动
+        out.append(item)
+    out.sort(key=lambda x: (int(RARITY_ORDER.get(str(x.get("rarity") or ""), 9)),
+                             int(x.get("item_level") or 0),
+                             int(x.get("slot") or 0)))
+    return out
+
+
+def free_bag_slots_by_materials(bridge: Bridge, want_free: int) -> int:
+    """背包满时整组卖掉本地锻造石腾格子（用于清理仓库），返回腾出的格数。
+
+    只卖本地来源（Steam 来源本地商店卖不掉），优先卖普通锻造石；整组卖
+    （quantity）才能真正释放格子。
+    """
+    freed = 0
+    for _ in range(max(0, min(want_free, 12))):
+        try:
+            st = bridge.call("status")
+            free = int(st.get("bag_cap", 50)) - int(st.get("bag_used", 0))
+            if free >= want_free:
+                break
+            bag = bridge.call("bag").get("items") or []
+            inst = bridge.call("node", path="/root/HeroState",
+                               prop="item_instances").get("value") or {}
+        except BridgeError:
+            break
+        best = None
+        for it in bag:
+            if str(it.get("kind") or "") != "material":
+                continue
+            iid = str(it.get("id") or "")
+            raw = inst.get(iid)
+            if not isinstance(raw, dict):
+                continue
+            tpl = str(raw.get("template") or "")
+            if not tpl.startswith("upgrade_stone_"):
+                continue
+            if str(raw.get("economy_origin") or "") == "server_steam":
+                continue
+            qty = int(float(raw.get("quantity") or 1))
+            if qty < 2:
+                continue
+            rarity = str(raw.get("rarity") or it.get("rarity") or "Common")
+            key = (int(RARITY_ORDER.get(rarity, 9)), -qty)
+            if best is None or key < best[0]:
+                best = (key, int(it["slot"]), qty, tpl)
+        if best is None:
+            break
+        _, slot, qty, _tpl = best
+        try:
+            res = bridge_service(bridge, "res://hero/shop_service.gd", "sell",
+                                 [slot, qty], True)
+        except BridgeError:
+            break
+        ok = isinstance(res, str) and res.strip().lower() == "sold"
+        if not ok:
+            break
+        freed += 1
+        time.sleep(0.45)
+    return freed
 
 
 def find_shop_path(bridge: Bridge) -> str:
@@ -1105,6 +1483,25 @@ def bridge_service(bridge: Bridge, path: str, method: str, args: list[Any] | Non
     return None
 
 
+def hero_ascension(bridge: Bridge) -> int:
+    """当前角色的飞升次数（0=未飞升）。飞升会重置等级并提高经验需求。"""
+    try:
+        return int(bridge.call("node", path="/root/HeroState",
+                               prop="ascension_count").get("value") or 0)
+    except (BridgeError, TypeError, ValueError):
+        return 0
+
+
+def max_accessible_stage(bridge: Bridge, highest_cleared: int) -> int:
+    """当前难度实际可刷的最高关卡。
+
+    关卡是按通关进度逐关解锁的（地图 adventure_map 的 nodes[].unlocked 只到
+    最高已通+1；新难度也一样），`can_enter_stage` 对未解锁的高关会误报 true，
+    不能用它判断。可稳定刷的关卡上限就是最高已通关。
+    """
+    return max(1, min(107, highest_cleared))
+
+
 # ------------------------------------------------------------- automation
 
 class Automation:
@@ -1128,11 +1525,12 @@ class Automation:
         self.last_museum = 0.0
         self.last_museum_upgrade = 0.0
         self.pushing = False
-        saved_next = load_push_retry()
+        saved_next, saved_power = load_push_retry()
         self.next_push_at = saved_next if saved_next > time.time() else 0.0
-        self.last_power = 0.0
+        self.last_power = saved_power
         self._paused_notice = False
         self._boss_done = False
+        self._boss_sig: tuple[int, ...] = ()
         self._boss_try_at = 0.0
         self._boss_pending = False
         self._boss_caption = ""
@@ -1145,8 +1543,30 @@ class Automation:
         self._stage_requested_at = 0.0
         self.last_sell = 0.0
         self.last_material_sell = 0.0
+        self.last_clean_storage = 0.0
+        self._force_push_from: int | None = None
+        self._clean_storage_hold = False
+        self._clean_storage_home_at = 0.0
+        self._clean_storage_log = ""
+        self._clean_skip: set[str] = set()
+        self._salvage_fail_logged = ""
         self.sold_total = 0
         self._shop_path = ""
+        self._inventory_hud_path = ""
+        self._hunt_rosters: dict[int, dict[str, int]] | None = None
+        self._hunt_goals_cache: dict[tuple[str, int], list[int]] = {}
+        self._hunt_species_stages: dict[str, list[int]] | None = None
+        self._hunt_boss_cache: dict[int, bool] = {}
+        self._hunt_can_cache: dict[int, bool] = {}
+        self._hunt_bad_stages: set[int] = set()
+        self.known_difficulty: int | None = load_saved_difficulty()
+        self._diff_check_at = 0.0
+        self._gold_wait_logged = False
+        self._hunt_stage = 0
+        self._hunt_target = ""
+        self._hunt_check_at = 0.0
+        self._hunt_roster_stage = 0
+        self._hunt_logged = ""
         self.last_storage_equip = 0.0
         self._storage_cmp_cache: dict[str, Any] = {}
         self._storage_equip_logged = ""
@@ -1171,11 +1591,52 @@ class Automation:
         self._museum_reserve_note = ""
         self._museum_hold_stage = False
         self._museum_home_at = 0.0
+        self._museum_bad_orders: dict[str, float] = load_museum_bad_orders()
         self._smart_guard_logged: set[str] = set()
         self._equip_revert_blocked: set[str] = set()
         self._bench_max_logged = False
+        self._bench_defer_logged = False
+        self._ascend_path = ""
+        self._ascend_next_check = 0.0
+        self._ascend_pending_until = 0.0
+        self._ascend_from_count = 0
+        self._ascend_fail_until = 0.0
+        self._ascend_home_at = 0.0
+        self._ascend_town_at = 0.0
+        self._ascend_notice_key = ""
+        self._ascend_craft_until = 0.0
+        self._ascend_craft_notice = ""
+        self._ascend_hold = False
+        self._equip_locked_logged: set[str] = set()
+        self._equip_fail_counts: dict[str, int] = {}
+        self._equip_skip_until: dict[str, float] = {}
+        self._last_inject_at = 0.0
+        self._last_guild_upgrade_check = 0.0
+        self._last_mail_check = 0.0
+        self._mail_path = ""
+        self._mail_claim_failed: dict[str, float] = {}
 
     # -- game lifecycle ---------------------------------------------------
+    def _reinject_bridge(self, why: str) -> bool:
+        """Steam 更新往往会把 pck 换回原版，导致 bridge 消失、所有功能失效。
+        这里自动关游戏 -> 刷新官方备份并重新注入 bridge；返回是否注入成功。"""
+        now = time.time()
+        if now - self._last_inject_at < 45.0:
+            return False
+        self._last_inject_at = now
+        log_line(f"{why} -> 自动重新注入 bridge…")
+        if game_running():
+            kill_game()
+            for _ in range(15):
+                if not game_running():
+                    break
+                time.sleep(1.0)
+        ok = ensure_bridge()
+        if ok:
+            log_line("bridge 已自动适配新版资源包（无需手动处理）")
+        else:
+            log_line("bridge 自动注入失败，稍后重试（请确认游戏已退出且 MLIPackTool.exe 在助手目录）")
+        return ok
     def supervise_game(self) -> None:
         running = game_running()
         STATE["game_running"] = running
@@ -1191,6 +1652,12 @@ class Automation:
             return
         if not self.rules.get("auto_start_game"):
             return
+        if not bridge_installed():
+            # 游戏被 Steam 更新覆盖成原版：启动前先自动重新注入，否则会白开一轮
+            if now - self._last_inject_at < 60.0:
+                return
+            if not self._reinject_bridge("检测到游戏资源包是原版（更新覆盖了注入）"):
+                return
         if now - self.last_launch < 60:
             return
         self.last_launch = now
@@ -1211,6 +1678,21 @@ class Automation:
         if self.unreachable_since == 0.0:
             self.unreachable_since = now
             return
+        if game_running() and not bridge_installed():
+            # 游戏进程在跑但 pck 已是原版（Steam 更新覆盖了注入）：10 秒就重注入，
+            # 不用等 90 秒的卡死判定
+            if now - self.unreachable_since < 10:
+                return
+            if now - self._last_inject_at < 45.0:
+                return
+            self.unreachable_since = 0.0
+            self.dead_since = 0.0
+            if self._reinject_bridge("检测到游戏更新覆盖了注入（pck 已变回原版）"):
+                self.last_launch = time.time()
+                STATE["restarts"] += 1
+                if launch_game():
+                    log_line("已用重新注入的 pck 重启游戏")
+            return
         if now - self.unreachable_since < 90:
             return
         if not game_running():
@@ -1224,6 +1706,35 @@ class Automation:
         time.sleep(3)
         if launch_game():
             log_line("已重新启动游戏")
+
+    def _refresh_inventories(self, bridge: Bridge) -> None:
+        """刷新面板用的背包与仓库物品列表、锻造石统计与物品总数。"""
+        try:
+            STATE["bag"] = bridge.call("bag").get("items", [])
+        except BridgeError:
+            pass
+        try:
+            STATE["storage"] = bridge.call("storage").get("items", [])
+        except BridgeError:
+            pass
+        bag = STATE.get("bag") or []
+        store = STATE.get("storage") or []
+        try:
+            mats = live_materials(bridge, bag, store)
+        except BridgeError:
+            mats = {}
+        if mats:
+            st = STATE.get("status")
+            if isinstance(st, dict):
+                st["materials"] = mats
+            STATE["materials"] = mats
+        # 游戏 item_instances 会残留已分解/已消耗的旧记录，面板只算真正在包/仓/身上的
+        equipped = sum(1 for row in (STATE.get("gear") or [])
+                       if str(row.get("equipped_id") or ""))
+        live_n = len(bag) + len(store) + equipped
+        st = STATE.get("status")
+        if isinstance(st, dict) and live_n > 0:
+            st["instances"] = live_n
 
     # -- one automation step ----------------------------------------------
     def tick(self) -> None:
@@ -1260,6 +1771,30 @@ class Automation:
                     pass
                 return
             if STATE["paused"]:
+                # 暂停时也让面板保持实时：占用/金币/关卡/背包不再停在暂停前
+                try:
+                    live = bridge.call("status")
+                    if live.get("ok"):
+                        STATE["status"] = live
+                        STATE["loaded"] = bool(live.get("loaded"))
+                    live_stage = bridge.call("stage")
+                    if live_stage.get("ok"):
+                        STATE["stage"] = live_stage
+                except BridgeError:
+                    pass
+                self._refresh_inventories(bridge)
+                # 用户点了暂停：立刻停掉还在切关采样的重测子进程，别等它自然结束
+                if user_paused() and (self.bench_proc is not None or self.gold_bench_proc is not None):
+                    self.abort_bench_processes("用户已暂停")
+                    try:
+                        bridge.call("control", paused=True)
+                        bridge.call("home")
+                    except BridgeError:
+                        pass
+                    if not self._paused_notice:
+                        self._paused_notice = True
+                        log_line("已暂停（游戏内按 F7 可继续）；角色回城待命")
+                    return
                 # 自动重测子进程（经验关/金币关）运行期间会临时暂停游戏；子进程
                 # 结束后由主进程收尾：如果用户没有手动按暂停，再恢复自动化
                 if self.bench_proc is not None or self.gold_bench_proc is not None:
@@ -1290,6 +1825,11 @@ class Automation:
                 log_line("已继续挂机")
 
             status = bridge.call("status")
+            # bridge 自带的 materials 只统计本地锻造石；新 status 到手时先沿用上一轮
+            # 按背包+仓库算好的实时统计，避免一轮 tick 中途面板回退成旧数字
+            prev_mats = STATE.get("materials")
+            if isinstance(prev_mats, dict) and prev_mats:
+                status["materials"] = prev_mats
             STATE["status"] = status
             if not status.get("ok"):
                 return
@@ -1336,15 +1876,23 @@ class Automation:
             if dismissed.get("pressed"):
                 log_line(f"已关闭欢迎回来弹窗（{dismissed.get('pressed')}）")
 
+            # 难度：检测变化并清理旧难度缓存；满足条件自动切更高难度
+            self.tick_difficulty(bridge, rules, status)
+
+            # 先看公会契约：它决定当前要刷哪个指定关卡（击杀任务），
+            # 也决定后面卖装备/分解/博物馆/推图/经验重测的需求
+            self.tick_guild(bridge, rules)
             if self.tick_auto_xp_bench(bridge, rules, status):
-                STATE["bag"] = bridge.call("bag").get("items", [])
+                self._refresh_inventories(bridge)
                 return
             if self.tick_auto_gold_bench(bridge, rules, status):
-                STATE["bag"] = bridge.call("bag").get("items", [])
+                self._refresh_inventories(bridge)
                 return
-
-            # 先看公会契约：后面卖装备/分解/博物馆/推图都要用它的需求
-            self.tick_guild(bridge, rules)
+            if self.tick_ascend(bridge, rules, status):
+                self._refresh_inventories(bridge)
+                return
+            self.tick_guild_upgrade(bridge, rules)
+            mail_busy = self.tick_mail(bridge, rules, status)
             selling_town = False
             if rules.get("auto_sell", True):
                 selling_town = self.tick_sell(bridge, rules)
@@ -1356,14 +1904,21 @@ class Automation:
                 museum_hold = self.tick_museum(bridge, rules)
             else:
                 self.refresh_museum(bridge)   # 只读，面板要有数据才看得到进度
-            if rules.get("auto_stage") and not selling_town and not equipping_town and not museum_hold:
+            clean_hold = False
+            if rules.get("auto_clean_storage", True):
+                try:
+                    clean_hold = self.tick_clean_storage(bridge, rules, status)
+                except BridgeError:
+                    clean_hold = False
+            if (rules.get("auto_stage") and not selling_town and not equipping_town
+                    and not museum_hold and not clean_hold and not mail_busy):
                 self.tick_stage(bridge, rules)
             if rules.get("auto_equip"):
                 self.tick_equip(bridge, rules)
             if rules.get("auto_museum_upgrade"):
                 self.tick_museum_upgrade(bridge, rules)
             self.tick_salvage(bridge, rules, status)
-            STATE["bag"] = bridge.call("bag").get("items", [])
+            self._refresh_inventories(bridge)
         except BridgeError as exc:
             STATE["connected"] = False
             STATE["last_error"] = str(exc)
@@ -1392,6 +1947,121 @@ class Automation:
                 break
         return None
 
+    def _reset_for_new_difficulty(self, bridge: Bridge, rules: dict[str, Any],
+                                  old: int, new: int, power: float, cleared: int) -> None:
+        """切到新难度后，旧难度的挂机关/冷却/重测缓存都作废，恢复正常推图。"""
+        log_line(f"检测到难度变化：{old} → {new}，清理旧难度的挂机关/推图冷却/重测缓存")
+        self.next_push_at = 0.0
+        self.last_power = power
+        self._force_push_from = None
+        try:
+            save_push_retry(0.0, power)
+        except Exception:
+            pass
+        self.defeats = 0
+        self.pushing = False
+        self._boss_done = False
+        self._boss_sig = ()
+        self._boss_pending = False
+        self._boss_caption = ""
+        self._boss_idle_since = 0.0
+        self._boss_try_at = 0.0
+        self.last_bench_check = 0.0
+        self.last_gold_bench_check = 0.0
+        self._hunt_check_at = 0.0
+        self._hunt_stage = 0
+        self._hunt_target = ""
+        self._hunt_logged = ""
+        self._hunt_species_stages = None
+        self._gold_wait_logged = False
+        STATE["hunt"] = {}
+        changed = False
+        if int(rules.get("xp_farm_stage") or 0):
+            rules["xp_farm_stage"] = 0
+            changed = True
+        if int(rules.get("gold_farm_stage") or 0):
+            rules["gold_farm_stage"] = 0
+            changed = True
+        if int(rules.get("lock_stage") or 0) > cleared:
+            rules["lock_stage"] = 0
+            changed = True
+        if rules.get("gold_priority"):
+            rules["gold_priority"] = False
+            changed = True
+            log_line("新难度奖励更高，已暂时关闭「刷金币优先」，改为正常推新难度（需要时可在面板重新开启）")
+        if changed:
+            try:
+                save_rules(rules)
+            except OSError:
+                pass
+            STATE["rules"] = rules
+        # 清掉旧难度重测留下的失败冷却，让新难度尽量早重新实测
+        for path in (xp_bench_meta_file(), gold_bench_meta_file()):
+            try:
+                if path.exists():
+                    meta = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict) and "failed_at" in meta:
+                        meta.pop("failed_at", None)
+                        path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            except (OSError, ValueError):
+                pass
+
+    def tick_difficulty(self, bridge: Bridge, rules: dict[str, Any],
+                        status: dict[str, Any]) -> None:
+        """检测难度变化并做适配；当前难度已通关 107 时自动切到已解锁的更高难度。"""
+        try:
+            st = bridge.call("stage")
+        except BridgeError:
+            return
+        diff = int(st.get("difficulty") or 0)
+        cleared = int(st.get("highest_cleared") or 0)
+        if self.known_difficulty is None:
+            self.known_difficulty = diff
+            save_difficulty(diff)
+        elif diff != self.known_difficulty:
+            old = self.known_difficulty
+            self.known_difficulty = diff
+            save_difficulty(diff)
+            self._reset_for_new_difficulty(bridge, rules, old, diff,
+                                           float(status.get("power") or 0.0), cleared)
+        if not rules.get("auto_difficulty", True):
+            return
+        now = time.time()
+        if now - self._diff_check_at < 30:
+            return
+        self._diff_check_at = now
+        if cleared < 107:
+            return
+        try:
+            if not bool(bridge.call("call", method="can_change_difficulty").get("result")):
+                return
+        except BridgeError:
+            return
+        target = diff
+        for i in range(diff + 1, 13):
+            try:
+                unlocked = bool(bridge.call("call", method="difficulty_unlocked",
+                                            args=[i]).get("result"))
+                enter = bool(bridge.call("call", method="can_enter_difficulty",
+                                         args=[i]).get("result"))
+            except BridgeError:
+                break
+            if unlocked and enter:
+                target = i
+        if target <= diff:
+            return
+        try:
+            res = bridge.call("call", method="select_difficulty", args=[target])
+            ok = bool(res.get("result", True)) if isinstance(res, dict) else True
+        except BridgeError as exc:
+            log_line(f"自动切换难度到 {target} 失败：{exc}")
+            return
+        if ok:
+            log_line(f"当前难度 {diff} 已通关 107，检测到更高难度 {target} 已解锁，自动切换难度")
+            time.sleep(1.2)
+        else:
+            log_line(f"更高难度 {target} 已解锁但游戏拒绝切换（可能不在城镇），稍后再试")
+
     def tick_auto_xp_bench(self, bridge: Bridge, rules: dict[str, Any],
                            status: dict[str, Any]) -> bool:
         """等级/战力明显变化后，自动重跑 xp-bench 找当前最优经验关。
@@ -1407,6 +2077,16 @@ class Automation:
             return False
         if not rules.get("auto_xp_bench"):
             return False
+        # 公会契约指定关卡击杀任务进行中：先把任务刷完，再重测经验关。
+        # 重测会暂停挂机并逐关切图采样 3~4 分钟，而击杀任务不管测不测都要做，
+        # 中途打断只是白耗时间（契约有倒计时，优先保任务）。
+        if self.guild_task_stage:
+            if not self._bench_defer_logged:
+                self._bench_defer_logged = True
+                log_line(f"公会契约击杀任务（关卡 {self.guild_task_stage}）进行中，"
+                         "完成后再自动重测经验关")
+            return False
+        self._bench_defer_logged = False
         now = time.time()
         if now - self.last_bench_check < 60:
             return False
@@ -1415,17 +2095,34 @@ class Automation:
             return False
         try:
             br = bridge.call("boss_route")
-            if br.get("in_route") or (br.get("available") or []):
+            # 只在真正打巡回/即将开打时让路。此前只要 available 非空就一直挡住
+            # 重测，而巡回中途被打断后 available 会一直留着剩余首领，重测永远
+            # 跑不起来（飞升后正是靠它重新选经验关）。
+            if br.get("in_route") or self._boss_pending:
                 return False
         except BridgeError:
             return False
+        try:
+            stg = bridge.call("stage")
+        except BridgeError:
+            return False
+        highest = int(stg.get("highest_cleared") or 0)
+        difficulty = int(stg.get("difficulty") or 0)
+        if difficulty == 0 and highest < 10:
+            return False              # 初始难度早期关卡太少，先推图，别白跑一次失败冷却
+        # 新难度虽然只通了 1~6 关，但账号已在低难度通关过，1~107 关都能进；
+        # 只要可进入的关卡够多，就立刻允许重测经验关（不用等推到 10 关）
+        if max_accessible_stage(bridge, highest) < 3:
+            return False
         level = int(status.get("level") or 1)
         power = float(status.get("power") or 0.0)
+        asc = hero_ascension(bridge)
         # 满级（required_experience_for_level == 0）时采样永远是 0 经验，
-        # 不要再反复启动经验重测子进程打断挂机
+        # 不要再反复启动经验重测子进程打断挂机；经验需求随飞升次数增长，
+        # 必须把当前飞升次数传进去（全 0 时 55 次飞升后 81~99 级会被误判满级）
         try:
             need_next = int(bridge.call("call", method="required_experience_for_level",
-                                        args=[level, 0]).get("result") or 0)
+                                        args=[level, asc]).get("result") or 0)
         except BridgeError:
             need_next = 1
         if need_next <= 0:
@@ -1443,7 +2140,13 @@ class Automation:
             due, reason = True, "首次"
         else:
             try:
-                if level >= int(meta.get("level", 0) or 0) + 2:
+                if int(meta.get("difficulty", -1)) != difficulty:
+                    due = True
+                    reason = f"难度 {meta.get('difficulty', '?')}→{difficulty}"
+                elif int(meta.get("ascension", 0) or 0) != asc:
+                    due = True
+                    reason = f"飞升 {int(meta.get('ascension', 0) or 0)}→{asc}"
+                elif level >= int(meta.get("level", 0) or 0) + 2:
                     due, reason = True, f"等级 {meta.get('level')}→{level}"
                 elif power >= float(meta.get("power", 0) or 0) * 1.08:
                     due = True
@@ -1456,6 +2159,34 @@ class Automation:
             return False
         self._start_xp_bench(reason, rules)
         return self.bench_proc is not None
+
+    def abort_bench_processes(self, reason: str = "") -> None:
+        """立即中止正在跑的经验关/金币关实测子进程（用户暂停时用，否则它们会继续切关采样）。"""
+        stopped = False
+        for attr, fh_attr in (("bench_proc", "_bench_fh"), ("gold_bench_proc", "_gold_bench_fh")):
+            proc = getattr(self, attr, None)
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        _run_hidden(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                    capture_output=True)
+                        try:
+                            proc.wait(timeout=3)
+                        except Exception:
+                            proc.kill()
+                        stopped = True
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+            handle = getattr(self, fh_attr, None)
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                setattr(self, fh_attr, None)
+        if stopped and reason:
+            log_line(f"{reason}：已中止进行中的经验/金币关重测")
 
     def _finish_xp_bench(self, rc: int, rules: dict[str, Any]) -> None:
         """收尾经验重测子进程；失败时记录冷却，避免每 2~3 分钟反复重试。"""
@@ -1499,9 +2230,11 @@ class Automation:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             self._bench_fh = open(log_path, "ab")
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env = os.environ.copy()
+            env["MLI_STDOUT_LOG"] = str(log_path)   # 无控制台 exe 的子进程靠它保留日志
             self.bench_proc = subprocess.Popen(
                 cmd, stdout=self._bench_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, creationflags=flags)
+                stdin=subprocess.DEVNULL, creationflags=flags, env=env)
             log_line(f"{reason}：自动重测最优经验关（约 3~4 分钟，详见 xp_bench_auto.log）")
         except Exception as exc:
             self.bench_proc = None
@@ -1520,14 +2253,25 @@ class Automation:
             return False
         if self.bench_proc is not None or self.gold_bench_proc is not None:
             return True
+        if self.guild_task_stage:
+            return False          # 公会击杀任务优先，测完任务再实测金币关
         now = time.time()
         if now - self.last_gold_bench_check < 60:
             return False
         self.last_gold_bench_check = now
         if not status.get("loaded"):
             return False
+        try:
+            stg = bridge.call("stage")
+        except BridgeError:
+            return False
+        highest = int(stg.get("highest_cleared") or 0)
+        difficulty = int(stg.get("difficulty") or 0)
+        if highest < 10:
+            return False              # 新难度关卡太少，先推图；实测需至少 10 关候选
         level = int(status.get("level") or 1)
         power = float(status.get("power") or 0.0)
+        asc = hero_ascension(bridge)
         meta = load_gold_bench_meta()
         if meta and now - float(meta.get("failed_at", 0) or 0) < 1800:
             return False              # 上次实测失败，30 分钟后再试
@@ -1540,7 +2284,13 @@ class Automation:
             due, reason = True, "没有金币关实测记录"
         else:
             try:
-                if level >= int(meta.get("level", 0) or 0) + 2:
+                if int(meta.get("difficulty", -1)) != difficulty:
+                    due = True
+                    reason = f"难度 {meta.get('difficulty', '?')}→{difficulty}"
+                elif int(meta.get("ascension", 0) or 0) != asc:
+                    due = True
+                    reason = f"飞升 {int(meta.get('ascension', 0) or 0)}→{asc}"
+                elif level >= int(meta.get("level", 0) or 0) + 2:
                     due, reason = True, f"等级 {meta.get('level')}→{level}"
                 elif power >= float(meta.get("power", 0) or 0) * 1.08:
                     due = True
@@ -1599,13 +2349,440 @@ class Automation:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             self._gold_bench_fh = open(log_path, "ab")
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env = os.environ.copy()
+            env["MLI_STDOUT_LOG"] = str(log_path)
             self.gold_bench_proc = subprocess.Popen(
                 cmd, stdout=self._gold_bench_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, creationflags=flags)
+                stdin=subprocess.DEVNULL, creationflags=flags, env=env)
             log_line(f"{reason}：开始实测各关金币效率（约 3~5 分钟，详见 gold_bench_auto.log）")
         except Exception as exc:
             self.gold_bench_proc = None
             log_line(f"金币关实测启动失败：{exc}")
+
+    # -- ascension -------------------------------------------------------
+
+    def _find_ascension_client(self, bridge: Bridge) -> str:
+        """找到游戏自己的飞升客户端节点（UI 底下那个 ascension_client）。"""
+        if self._ascend_path:
+            return self._ascend_path
+        try:
+            hits = bridge.call("tree", pattern="", depth=14).get("hits") or []
+        except BridgeError:
+            return ""
+        for hit in hits:
+            if "ascension_client.gd" in str(hit.get("script") or ""):
+                self._ascend_path = str(hit.get("path") or "")
+                break
+        return self._ascend_path
+
+    def _ensure_ascension_stones(self, bridge: Bridge, template: str, missing: int,
+                                 gold: float, now: float) -> bool:
+        """用包里的飞升石碎片在锻造炉兑换飞升石（25 碎片 + 5 万金币 = 1 个）。"""
+        if now < self._ascend_craft_until:
+            return False
+        recipe = {"ascension_stone": "bound_ascension_stone",
+                  "purified_ascension_stone": "bound_purified_ascension_stone"}.get(template)
+        if not recipe:
+            return False
+        shard_tpl = ("ascension_shard" if template == "ascension_stone"
+                     else "purified_ascension_shard")
+        try:
+            shards = int(bridge.call("call", method="ascension_stone_count",
+                                     args=[shard_tpl]).get("result") or 0)
+        except BridgeError:
+            return False
+        quote = bridge_service(bridge, "res://hero/craft_material_route.gd", "quote",
+                               [recipe, 0.0, "", 1, False], True)
+        if not isinstance(quote, dict):
+            return False
+        mats = quote.get("materials") or {}
+        cost_shards = int(float(mats.get(shard_tpl) or 0))
+        cost_gold = float(quote.get("gold") or 0.0)
+        if cost_shards <= 0:
+            return False
+        craftable = min(missing, shards // cost_shards)
+        if cost_gold > 0:
+            craftable = min(craftable, int(gold // cost_gold))
+        if craftable <= 0:
+            key = f"craft:{template}:{missing}:{shards}:{int(gold)}:{cost_shards}:{int(cost_gold)}"
+            if key != self._ascend_craft_notice:
+                self._ascend_craft_notice = key
+                log_line(f"飞升石还差 {missing} 个；可用飞升石碎片在锻造炉兑换"
+                         f"（{shard_tpl} {shards}/{cost_shards}，金币 {gold:.0f}/{cost_gold:.0f}），"
+                         "材料够时自动兑换")
+            return False
+        if str(quote.get("status") or "") != "ready":
+            return False
+        try:
+            before = int(bridge.call("call", method="ascension_stone_count",
+                                     args=[template]).get("result") or 0)
+            res = bridge.call("forge_craft", recipe=recipe, quantity=craftable)
+        except BridgeError as exc:
+            self._ascend_craft_until = now + 120.0
+            log_line(f"飞升石兑换调用失败：{exc}")
+            return False
+        payload = res.get("result") if isinstance(res, dict) else None
+        status = ""
+        if isinstance(payload, dict):
+            status = " ".join(str(payload.get(k) or "")
+                              for k in ("status", "code", "error", "reason")).strip()
+        elif payload:
+            status = str(payload)
+        if not res.get("ok") or any(x in status.lower() for x in (
+                "offline", "not_ready", "missing", "invalid", "failed", "error",
+                "battle", "busy", "unavailable", "not_enough")):
+            self._ascend_craft_until = now + 60.0
+            log_line(f"飞升石兑换未成功（{status or res.get('error') or payload}），稍后重试")
+            return False
+        after = before
+        for _ in range(8):
+            time.sleep(1.0)
+            try:
+                after = int(bridge.call("call", method="ascension_stone_count",
+                                        args=[template]).get("result") or 0)
+            except BridgeError:
+                pass
+            if after > before:
+                break
+        if after > before:
+            self._ascend_craft_notice = ""
+            extra = f" + {cost_gold:.0f} 金币" if cost_gold > 0 else ""
+            log_line(f"飞升石碎片兑换成功：{cost_shards * (after - before)} 个碎片{extra} -> "
+                     f"{after - before} 个 {template}（现有 {after} 个）")
+            return True
+        self._ascend_craft_until = now + 90.0
+        log_line(f"飞升石兑换请求已返回（{status or 'pending'}），服务器确认稍后检查")
+        return True
+
+    def tick_ascend(self, bridge: Bridge, rules: dict[str, Any],
+                    status: dict[str, Any]) -> bool:
+        """金币和飞升石足够时，用游戏自己的飞升流程自动飞升。
+
+        只在等级封顶且 HeroState.can_ascend() 为真时出手：先回城停手，再调用
+        游戏客户端节点上的 ascend(true, false)，由它向服务器提交并写回执。
+        不直接改等级/金币/存档。返回 True 表示本轮别去开新关卡。
+        """
+        if not rules.get("auto_ascend"):
+            return False
+        now = time.time()
+        count = hero_ascension(bridge)
+        if self._ascend_pending_until:
+            if count > self._ascend_from_count:
+                self._ascend_pending_until = 0.0
+                self._ascend_fail_until = 0.0
+                self._ascend_town_at = 0.0
+                self._ascend_notice_key = ""
+                self._ascend_hold = False
+                level = int(status.get("level") or 1)
+                log_line(f"自动飞升成功：第 {count} 次飞升，等级重置为 {level} 级，"
+                         "转为刷经验关卡（战力涨了会提前重试推图）")
+                self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
+                self.last_power = float(status.get("power") or 0.0)
+                save_push_retry(self.next_push_at, self.last_power)
+                self._bench_max_logged = False
+                return True
+            if now >= self._ascend_pending_until:
+                self._ascend_pending_until = 0.0
+                self._ascend_fail_until = now + 120.0
+                self._ascend_hold = False
+                log_line("自动飞升等待服务器确认超时（45 秒），120 秒后再检查")
+            return True
+        if now < self._ascend_fail_until:
+            return False
+        if not self._ascend_hold and now < self._ascend_next_check:
+            return False
+        if not self._ascend_hold:
+            self._ascend_next_check = now + 15.0
+        if not status.get("loaded"):
+            return False
+        level = int(status.get("level") or 1)
+        gold = float(status.get("gold") or 0.0)
+        try:
+            need_next = int(bridge.call("call", method="required_experience_for_level",
+                                        args=[level, count]).get("result") or 0)
+        except BridgeError:
+            return False
+        if need_next > 0:
+            self._ascend_notice_key = ""
+            self._ascend_hold = False
+            return False                 # 还没到本级等级上限，不触发
+        target = count + 1
+        try:
+            gold_need = float(bridge.call("call", method="ascension_gold_cost",
+                                          args=[count]).get("result") or 0.0)
+            stone_tpl = str(bridge.call("call", method="primary_ascension_stone",
+                                        args=[target]).get("result") or "")
+            stone_need = int(bridge.call("call", method="primary_ascension_cost",
+                                         args=[target]).get("result") or 0)
+            stone_have = int(bridge.call("call", method="ascension_stone_count",
+                                         args=[stone_tpl]).get("result") or 0) if stone_tpl else 0
+            can = bool(bridge.call("call", method="can_ascend").get("result"))
+        except BridgeError:
+            return False
+        # 飞升石不够时先用包里的飞升石碎片在锻造炉兑换（25 碎片 + 5 万金币 = 1 个）
+        if stone_tpl in ("ascension_stone", "purified_ascension_stone") and stone_have < stone_need:
+            if self._ensure_ascension_stones(bridge, stone_tpl, stone_need - stone_have, gold, now):
+                return True
+        materials_ready = (gold >= gold_need and stone_have >= stone_need)
+        if not can and not materials_ready:
+            key = f"wait:{count}:{int(gold)}:{stone_have}:{int(gold_need)}:{stone_need}"
+            if key != self._ascend_notice_key:
+                self._ascend_notice_key = key
+                log_line(f"已满级（{level} 级），等飞升材料：金币 {gold:.0f}/{gold_need:.0f}，"
+                         f"{stone_tpl or '飞升石'} {stone_have}/{stone_need}；够了会自动飞升")
+            self._ascend_hold = False
+            return False
+        # 注意：HeroState.can_ascend() 在关卡/战斗中会返回 false（回城才为 true），
+        # 所以材料够了就要先进 hold 并回城，回城后再确认 can_ascend 并飞升
+        if materials_ready or can:
+            self._ascend_hold = True
+        # 材料够了：要先回城停手，再走游戏自己的飞升客户端
+        try:
+            town = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            town = False
+        if not town:
+            self._ascend_town_at = 0.0
+            if now - self._ascend_home_at >= 10:
+                self._ascend_home_at = now
+                try:
+                    bridge.call("home")
+                except BridgeError:
+                    pass
+                log_line(f"飞升材料已够（金币 {gold:.0f}/{gold_need:.0f}，{stone_tpl} "
+                         f"{stone_have}/{stone_need}），回城准备自动飞升")
+            return True
+        if not self._ascend_town_at:
+            self._ascend_town_at = now
+            return True                  # 进城后等一下，让关卡结算收尾
+        if now - self._ascend_town_at < 3.0:
+            return True
+        if not can:
+            try:
+                can = bool(bridge.call("call", method="can_ascend").get("result"))
+            except BridgeError:
+                can = False
+            if not can:
+                self._ascend_hold = False
+                self._ascend_town_at = 0.0
+                self._ascend_fail_until = now + 120.0
+                key = f"town:{count}:{int(gold)}:{stone_have}:{int(gold_need)}:{stone_need}"
+                if key != self._ascend_notice_key:
+                    self._ascend_notice_key = key
+                    log_line("已回城但游戏判定 can_ascend=False"
+                             "（可能还缺净化飞升石/在线确认或关卡结算未完成），120 秒后再试")
+                return False
+        path = self._find_ascension_client(bridge)
+        if not path:
+            if now - self._ascend_home_at >= 30:
+                self._ascend_home_at = now
+                log_line("找不到游戏内飞升客户端节点，暂不能自动飞升")
+            return False
+        try:
+            res = bridge.call("callnode", path=path, method="ascend", args=[True, False])
+        except BridgeError as exc:
+            self._ascend_path = ""
+            self._ascend_fail_until = now + 60.0
+            self._ascend_hold = False
+            log_line(f"自动飞升调用失败：{exc}")
+            return True
+        payload = res.get("result")
+        code = ""
+        if isinstance(payload, dict):
+            code = " ".join(str(payload.get(k) or "")
+                            for k in ("status", "code", "error", "reason")).strip()
+        elif payload:
+            code = str(payload)
+        if not res.get("ok") or any(x in code.lower() for x in (
+                "not_enough", "requirements", "run_already", "progression", "conflict", "restricted")):
+            self._ascend_fail_until = now + 120.0
+            self._ascend_hold = False
+            self._ascend_town_at = 0.0
+            log_line(f"自动飞升被游戏拒绝：{code or res.get('error') or payload}")
+            return True
+        self._ascend_from_count = count
+        self._ascend_pending_until = now + 45.0
+        self._ascend_hold = False
+        log_line(f"已满足飞升条件（金币 {gold:.0f} + {stone_tpl} {stone_have} 个），"
+                 f"已发起第 {target} 次飞升…")
+        for _ in range(5):
+            time.sleep(1.0)
+            if hero_ascension(bridge) > count:
+                break
+        return True
+
+    def tick_guild_upgrade(self, bridge: Bridge, rules: dict[str, Any]) -> None:
+        """用现有公会代币把已解锁的永久能力升级点满（按 rank 从低到高，尽量多升几级）。
+        游戏购买是异步生效的；若报 "Unable to verify Steam inventory. Please refresh."
+        先调用 OnlineEconomy.fetch_inventory(true) 再重试。"""
+        if not rules.get("auto_guild_upgrade", True):
+            return
+        now = time.time()
+        if now - self._last_guild_upgrade_check < float(rules.get("guild_upgrade_interval_seconds", 60)):
+            return
+        self._last_guild_upgrade_check = now
+        try:
+            gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+        except BridgeError:
+            return
+        if float(gp.get("tokens") or 0.0) <= 0:
+            return
+        bought = 0
+        spent = 0
+        for _ in range(15):          # 单轮最多 15 级，避免长时间阻塞主循环
+            try:
+                gp = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+            except BridgeError:
+                break
+            tokens = float(gp.get("tokens") or 0.0)
+            if tokens <= 0:
+                break
+            ups = gp.get("upgrades") or {}
+            cand = None
+            for rank in range(1, 11):
+                for idx in range(3):
+                    iid = f"permanent_{rank}_{idx}"
+                    lvl = int(float(ups.get(iid) or 0))
+                    if lvl >= 10:
+                        continue
+                    try:
+                        err = bridge_service(bridge, "res://hero/guild_service.gd",
+                                             "purchase_error", [iid], True)
+                    except BridgeError:
+                        err = "err"
+                    if isinstance(err, str) and "Steam inventory" in err:
+                        try:
+                            bridge.call("callnode", path="/root/OnlineEconomy",
+                                        method="fetch_inventory", args=[True])
+                            time.sleep(1.2)
+                            err = bridge_service(bridge, "res://hero/guild_service.gd",
+                                                 "purchase_error", [iid], True)
+                        except BridgeError:
+                            break
+                    if err in ("", None):
+                        cand = (iid, lvl)
+                        break
+                if cand:
+                    break
+            if cand is None:
+                break
+            iid, lvl = cand
+            try:
+                bridge_service(bridge, "res://hero/guild_service.gd", "buy", [iid], True)
+            except BridgeError:
+                break
+            ok = False
+            for _ in range(20):
+                time.sleep(0.25)
+                try:
+                    g2 = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+                except BridgeError:
+                    break
+                lvl2 = int(float((g2.get("upgrades") or {}).get(iid) or 0))
+                if lvl2 > lvl:
+                    ok = True
+                    bought += 1
+                    spent += int(tokens - float(g2.get("tokens") or 0.0))
+                    break
+            if not ok:
+                break
+        if bought:
+            try:
+                g = bridge.call("node", path="/root/HeroState", prop="guild_progress").get("value") or {}
+                left = float(g.get("tokens") or 0.0)
+            except BridgeError:
+                left = 0.0
+            log_line(f"公会能力升级：自动点了 {bought} 级（花费约 {spent} 代币，剩余 {left:.0f} 代币）")
+
+    def _find_mail_hud(self, bridge: Bridge) -> str:
+        if self._mail_path:
+            return self._mail_path
+        try:
+            hits = bridge.call("tree", pattern="", depth=16).get("hits") or []
+        except BridgeError:
+            return ""
+        for hit in hits:
+            if str(hit.get("script") or "").endswith("mail_hud.gd"):
+                self._mail_path = str(hit.get("path") or "")
+                break
+        return self._mail_path
+
+    def tick_mail(self, bridge: Bridge, rules: dict[str, Any],
+                  status: dict[str, Any]) -> bool:
+        """定期刷新邮箱并领取未领邮件（公会契约阶段奖励、等级奖励等）。
+        打开邮箱界面触发 _load 刷新（列表异步加载，轮询 _messages）；再逐封调
+        _claim_message（服务器逐封处理，约几秒确认）。返回 True 表示本轮处理过邮件。"""
+        if not rules.get("auto_mail_claim", True):
+            return False
+        now = time.time()
+        if now - self._last_mail_check < float(rules.get("mail_check_interval_seconds", 180)):
+            return False
+        if not status.get("loaded"):
+            return False
+        self._last_mail_check = now
+        path = self._find_mail_hud(bridge)
+        if not path:
+            return False
+        try:
+            bridge.call("callnode", path=path, method="open", args=[])
+        except BridgeError:
+            self._mail_path = ""
+            return False
+        claimed = 0
+        worked = False
+        try:
+            for _ in range(4):          # 单轮最多领 4 封，避免长时间阻塞
+                msgs: list[dict[str, Any]] = []
+                end = time.time() + 6.0
+                while time.time() < end:
+                    time.sleep(0.7)
+                    try:
+                        msgs = bridge.call("node", path=path, prop="_messages").get("value") or []
+                    except BridgeError:
+                        msgs = []
+                    if msgs:
+                        break
+                un = [m for m in msgs if isinstance(m, dict) and not m.get("claimed")
+                      and now >= self._mail_claim_failed.get(str(m.get("id") or ""), 0.0)]
+                if not un:
+                    break
+                target = un[0]
+                tid = str(target.get("id") or "")
+                try:
+                    bridge.call("callnode", path=path, method="_claim_message", args=[target])
+                except BridgeError:
+                    break
+                worked = True
+                ok = False
+                deadline = time.time() + 12.0
+                while time.time() < deadline:
+                    time.sleep(1.0)
+                    try:
+                        msgs2 = bridge.call("node", path=path, prop="_messages").get("value") or []
+                    except BridgeError:
+                        msgs2 = []
+                    same = next((m for m in msgs2 if isinstance(m, dict)
+                                 and str(m.get("id")) == tid), None)
+                    if isinstance(same, dict) and same.get("claimed"):
+                        ok = True
+                        break
+                if ok:
+                    claimed += 1
+                    log_line(f"邮箱领取成功：{target.get('title') or '邮件'} "
+                             f"（{len(target.get('attachments') or [])} 项附件）")
+                    continue
+                self._mail_claim_failed[tid] = time.time() + 600
+                log_line(f"邮箱领取未确认：{target.get('title') or '邮件'}"
+                         "（可能背包空间不足或服务器延迟，10 分钟后再试）")
+                break
+        finally:
+            try:
+                bridge.call("callnode", path=path, method="close", args=[])
+            except BridgeError:
+                pass
+        if claimed:
+            log_line(f"邮箱刷新并领取了 {claimed} 封邮件")
+        return worked
 
     def _status_power(self, bridge: Bridge) -> float:
         """游戏当前显示的总战力（与游戏内面板一致）。"""
@@ -1613,6 +2790,211 @@ class Automation:
             return float(bridge.call("status").get("power") or 0.0)
         except BridgeError:
             return 0.0
+
+    def _cache_current_roster(self, bridge: Bridge, stage: int) -> None:
+        """在关卡里时顺手把该关的刷怪物种构成记进缓存（每关只记一次）。"""
+        if stage <= 0 or stage == self._hunt_roster_stage:
+            return
+        cp = ""
+        try:
+            for hit in bridge.call("tree", pattern="", depth=16).get("hits", []):
+                if "combat_director" in str(hit.get("script") or ""):
+                    cp = str(hit.get("path") or "")
+                    break
+            if not cp:
+                return
+            props = bridge.call("node", path=cp).get("props") or {}
+            sched = props.get("schedule") or []
+        except BridgeError:
+            return
+        if not isinstance(sched, list) or not sched:
+            return
+        comp: dict[str, int] = {}
+        for x in sched:
+            if isinstance(x, dict):
+                sp = str(x.get("species") or "")
+                if sp:
+                    comp[sp] = comp.get(sp, 0) + 1
+        if not comp:
+            return
+        self._hunt_roster_stage = stage
+        if self._hunt_rosters is None:
+            self._hunt_rosters = load_hunting_rosters()
+        if self._hunt_rosters.get(stage) != comp:
+            self._hunt_rosters[stage] = comp
+            save_hunting_rosters(self._hunt_rosters)
+
+    def _hunt_goals(self, bridge: Bridge, species: str, difficulty: int) -> list[int]:
+        key = (species, difficulty)
+        goals = self._hunt_goals_cache.get(key)
+        if goals is None:
+            try:
+                g = bridge_service(bridge, "res://hero/hunting_catalog.gd", "goals",
+                                   [species, difficulty], False)
+            except BridgeError:
+                g = None
+            try:
+                goals = sorted(int(x) for x in (g or []) if isinstance(x, (int, float)))
+            except (TypeError, ValueError):
+                goals = []
+            self._hunt_goals_cache[key] = goals
+        return goals
+
+    def _hunt_progress(self, bridge: Bridge) -> list[tuple[int, str]]:
+        """[(距离下一阶还差几只, 物种)]，按离升阶从近到远排（满阶的物种不算）。
+
+        图鉴击杀与升阶目标按难度分开算：新难度要用 hunting_by_difficulty[当前难度]
+        的击杀数，不能拿旧难度的总击杀去套新难度门槛。
+        """
+        try:
+            byd = bridge.call("node", path="/root/HeroState",
+                              prop="hunting_by_difficulty").get("value") or {}
+            difficulty = int(bridge.call("node", path="/root/HeroState",
+                                         prop="difficulty").get("value") or 0)
+        except (BridgeError, TypeError, ValueError):
+            return []
+        kills = byd.get(str(difficulty)) if isinstance(byd, dict) else None
+        if not isinstance(kills, dict) or not kills:
+            return []
+        out: list[tuple[int, str]] = []
+        for sp, k in kills.items():
+            try:
+                n = int(float(k))
+            except (TypeError, ValueError):
+                continue
+            goals = self._hunt_goals(bridge, str(sp), difficulty)
+            rank = sum(1 for g in goals if n >= g)
+            if rank < len(goals):
+                out.append((goals[rank] - n, str(sp)))
+        out.sort()
+        return out
+
+    def _hunt_is_boss_stage(self, bridge: Bridge, stage: int) -> bool:
+        boss = self._hunt_boss_cache.get(stage)
+        if boss is None:
+            try:
+                cap = str(bridge.call("call", method="boss_stage_caption",
+                                      args=[stage]).get("result") or "")
+            except BridgeError:
+                cap = ""
+            boss = bool(cap)
+            self._hunt_boss_cache[stage] = boss
+        return boss
+
+    def _hunt_can_enter(self, bridge: Bridge, stage: int) -> bool:
+        """自动狩猎可选的常规关卡：不是首领关、没被锁、且当前真的能进。"""
+        if stage in self._hunt_bad_stages:
+            return False
+        cached = self._hunt_can_cache.get(stage)
+        if cached is not None:
+            return cached
+        if self._hunt_is_boss_stage(bridge, stage):
+            self._hunt_can_cache[stage] = False
+            return False
+        try:
+            ok = bool(bridge.call("call", method="can_enter_stage",
+                                  args=[stage]).get("result"))
+        except BridgeError:
+            return False
+        self._hunt_can_cache[stage] = ok
+        if not ok:
+            self._hunt_bad_stages.add(stage)
+        return ok
+
+    def _hunt_stage_index(self, bridge: Bridge) -> dict[str, list[int]]:
+        """物种 -> 可刷的关卡列表：优先用实际刷过的关卡名单，没有时用天选卡表
+        （hunting_catalog.heaven_cards，每个物种标注了对应关卡；首领关跳过）。"""
+        if self._hunt_species_stages is not None:
+            return self._hunt_species_stages
+        idx: dict[str, list[int]] = {}
+        if self._hunt_rosters is None:
+            self._hunt_rosters = load_hunting_rosters()
+        for stage, comp in self._hunt_rosters.items():
+            if not self._hunt_can_enter(bridge, stage):
+                continue              # 首领关/被锁关（如首领次数用完的 76 关）不能刷
+            for sp, cnt in comp.items():
+                if int(cnt) > 0:
+                    idx.setdefault(sp, [])
+                    if stage not in idx[sp]:
+                        idx[sp].append(stage)
+        try:
+            cards = bridge_service(bridge, "res://hero/hunting_catalog.gd",
+                                   "heaven_cards", [], False) or {}
+        except BridgeError:
+            cards = {}
+        for v in cards.values():
+            if not isinstance(v, dict):
+                continue
+            sp = str(v.get("species") or "")
+            try:
+                stage = int(v.get("stage") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not sp or stage <= 0:
+                continue
+            if bool((v.get("angel") or {}).get("boss")):
+                continue              # 首领关平时进不去，留给首领巡回
+            if not self._hunt_can_enter(bridge, stage):
+                continue
+            if stage not in idx.setdefault(sp, []):
+                idx[sp].append(stage)
+        self._hunt_species_stages = idx
+        return idx
+
+    def hunt_pick_stage(self, bridge: Bridge, rules: dict[str, Any],
+                        highest_cleared: int) -> int:
+        """自动狩猎：挑离升阶最近、且有待刷关卡的物种，返回要去刷的关卡号（0=不换关）。"""
+        now = time.time()
+        if now - self._hunt_check_at < 120 and self._hunt_stage:
+            return self._hunt_stage
+        self._hunt_check_at = now
+        index = self._hunt_stage_index(bridge)
+        if not index:
+            self._hunt_stage = 0
+            return 0
+        pick_stage = 0
+        pick_sp = ""
+        pick_rem = 0
+        cands: list[tuple[int, str, int]] = []   # (还差几只, 物种, 去刷的关卡)
+        for rem, sp in self._hunt_progress(bridge):
+            if rem > 800:
+                break                     # 剩下的离升阶更远，先不管
+            stages = [st for st in index.get(sp, [])
+                      if st <= highest_cleared and self._hunt_can_enter(bridge, st)]
+            if not stages:
+                continue
+            cands.append((rem, sp, max(stages)))
+        if cands:
+            # 尽量不牺牲金币/经验收入：优先挑关卡号不小于一半已通关进度的目标，
+            # 同一档次里再挑离升阶最近（还差最少）的
+            band = max(1, highest_cleared // 2)
+            good = [c for c in cands if c[2] >= band]
+            pick = min(good, key=lambda c: (c[0], -c[2])) if good \
+                else max(cands, key=lambda c: (c[2], -c[0]))
+            pick_rem, pick_sp, pick_stage = pick
+        self._hunt_stage = pick_stage
+        self._hunt_target = pick_sp
+        disp = HUNT_SPECIES_NAMES.get(pick_sp, pick_sp)
+        STATE["hunt"] = {"target": pick_sp, "target_name": disp,
+                         "remaining": pick_rem, "stage": pick_stage, "at": now}
+        if pick_stage:
+            note = f"{pick_sp}:{pick_rem}->{pick_stage}"
+            if note != self._hunt_logged:
+                self._hunt_logged = note
+                log_line(f"自动狩猎：目标物种 {disp}（还差 {pick_rem} 只升阶），"
+                         f"前往关卡 {pick_stage} 刷怪")
+        return pick_stage
+
+    def _stop_boss_route(self, bridge: Bridge) -> None:
+        """停掉游戏侧还在残留的首领巡回状态，避免它挡住挂机/自动狩猎。"""
+        try:
+            for hit in bridge.call("tree", pattern="", depth=16).get("hits", []):
+                if "adventure_flow" in str(hit.get("script") or ""):
+                    bridge.call("callnode", path=str(hit.get("path") or ""),
+                                method="stop_boss_route")
+                    return
+        except BridgeError:
+            pass
 
     def _revert_equip(self, bridge: Bridge, kind: str, new_id: str, old_id: str,
                       before_power: float, after_power: float, label: str) -> None:
@@ -1624,8 +3006,7 @@ class Automation:
                 old_slot = next((int(x["slot"]) for x in bag
                                  if str(x.get("id")) == old_id), None)
                 if old_slot is not None:
-                    bridge.call("equip", index=old_slot, kind=kind)
-                    time.sleep(1.0)
+                    self._equip_with_intent(bridge, old_slot, kind, old_id, new_id)
                     now_power = self._status_power(bridge)
                     log_line(f"{label} 后总战力下降（{before_power:.0f} -> {after_power:.0f}），"
                              f"已自动换回 {old_id}（当前总战力 {now_power:.0f}）")
@@ -1653,6 +3034,8 @@ class Automation:
         # 换装后总战力不升反降的候选已经被回退过，不要再反复尝试
         upgrades = [u for u in upgrades
                     if f"{u.get('kind')}:{u.get('id')}" not in self._equip_revert_blocked]
+        upgrades = [u for u in upgrades
+                    if now >= self._equip_skip_until.get(f"{u.get('kind')}:{u.get('id')}", 0.0)]
         if not upgrades:
             self._storage_equip_logged = ""
             self._storage_equip_trip = False
@@ -1690,11 +3073,11 @@ class Automation:
             return True
         eq_before = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
         before_power = self._status_power(bridge)
-        res = bridge.call("equip", index=slot, kind=best["kind"])
-        time.sleep(1.0)
-        eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
-        if str(eq_after.get(best["kind"], "")) == best["id"]:
-            after_power = self._status_power(bridge)
+        ok, err = self._equip_with_intent(
+            bridge, slot, str(best["kind"]), str(best["id"]),
+            str(eq_before.get(best["kind"], "") or ""))
+        after_power = self._status_power(bridge)
+        if ok:
             if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
                 self._revert_equip(bridge, str(best["kind"]), str(best["id"]),
                                    str(eq_before.get(best["kind"], "") or ""),
@@ -1705,7 +3088,15 @@ class Automation:
             self._storage_equip_logged = ""
             self._storage_cmp_cache.clear()
         else:
-            log_line(f"仓库装备切换未生效（{res.get('error') or '服务器未确认'}）")
+            k = f"{best.get('kind')}:{best.get('id')}"
+            n = self._equip_fail_counts.get(k, 0) + 1
+            self._equip_fail_counts[k] = n
+            if n >= 2:
+                self._equip_skip_until[k] = now + 1800
+                self._equip_fail_counts.pop(k, None)
+                log_line(f"仓库装备切换连续 {n} 次未生效，暂停尝试 30 分钟（{best['id']}；{err}）")
+            else:
+                log_line(f"仓库装备切换未生效（{n}/2：{err}）")
         return True
 
     def tick_guild(self, bridge: Bridge, rules: dict[str, Any]) -> None:
@@ -2083,6 +3474,202 @@ class Automation:
             self.last_sell = 0.0          # 下一轮立刻把这批卖掉
         return moved > 0
 
+    def tick_clean_storage(self, bridge: Bridge, rules: dict[str, Any],
+                           status: dict[str, Any]) -> bool:
+        """占用率超阈值时，把仓库里低稀有度的旧装备取出卖给商店，腾出仓库格子。
+
+        游戏里仓库没有分解/出售入口，只能回城取出到背包再卖给商店；背包满时
+        先整组卖掉本地锻造石腾出空位（空位在卖出后恢复，可反复使用）。每次回城
+        最多处理 24 件，处理完让角色回关卡继续挂机。返回 True=这轮先别开局。
+        """
+        if not rules.get("auto_clean_storage", True):
+            self._clean_storage_hold = False
+            return False
+        now = time.time()
+        if not self._clean_storage_hold and now - self.last_clean_storage < 45:
+            return False
+        used = int(status.get("bag_used", 0))
+        bag_cap = int(status.get("bag_cap", 50))
+        store_used = int(status.get("storage_used", 0))
+        store_cap = int(status.get("storage_cap", 0))
+        occupancy = float(status.get("occupancy", 0.0))
+        threshold = float(rules.get("occupancy_threshold", 0.8))
+        trigger = rules.get("trigger", "occupancy")
+        occ_fire = (trigger == "always"
+                    or (trigger == "occupancy" and occupancy >= threshold)
+                    or (trigger == "bag_full" and used >= bag_cap))
+        if not occ_fire:
+            self._clean_storage_hold = False
+            return False
+        cap = str(rules.get("rarity_cap", "Common"))
+        try:
+            targets = storage_clean_targets(bridge, cap, exclude=self._clean_skip)
+        except BridgeError:
+            return False
+        if not targets:
+            self._clean_storage_hold = False
+            return False
+        # 安全护栏：刚切关/刚开局 30 秒内绝不动仓库和商店。实测在关卡切换
+        # （explore 回退地图加载）期间取仓库/卖东西会让游戏主线程卡死后
+        # 0xc0000005 崩溃（2026-12-25 17:34）。
+        try:
+            st_stage = bridge.call("stage")
+            town = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            return False
+        active_level = int(st_stage.get("active_level") or 0)
+        if now - self._stage_requested_at < 30.0:
+            self._clean_storage_hold = False
+            return False
+        if not town:
+            self._clean_storage_hold = True
+            if now - self._clean_storage_home_at >= 10:
+                self._clean_storage_home_at = now
+                try:
+                    bridge.call("home")
+                except BridgeError:
+                    pass
+                note = f"home:{store_used}:{len(targets)}"
+                if note != self._clean_storage_log:
+                    self._clean_storage_log = note
+                    log_line(f"自动清理仓库：占用 {occupancy * 100:.0f}%，仓库有 {len(targets)} 件"
+                             f"{cap} 旧装备可清，回城处理")
+            return True
+        if active_level > 0:
+            # 城镇标记还是 true 但关卡场景还没切完：等下一轮
+            return False
+        # 已在城镇且不在关卡：稍等一下，再次确认场景稳定后才操作仓库/商店
+        time.sleep(1.2)
+        try:
+            st_stage2 = bridge.call("stage")
+            town2 = bridge.call("call", method="constellation_in_town").get("result") is True
+        except BridgeError:
+            return False
+        if (not town2 or int(st_stage2.get("active_level") or 0) > 0
+                or time.time() - self._stage_requested_at < 30.0):
+            return False
+        self._clean_storage_hold = False
+        self.last_clean_storage = now
+        self._clean_storage_log = ""
+        # 先确保背包有 8 个空位再取仓库（卖出取出的装备后空位会恢复，可循环使用）
+        try:
+            st0 = bridge.call("status")
+            free0 = int(st0.get("bag_cap", 50)) - int(st0.get("bag_used", 0))
+        except BridgeError:
+            free0 = 0
+        want_free = min(8, len(targets))
+        if free0 < want_free:
+            got = free_bag_slots_by_materials(bridge, want_free - free0)
+            if got:
+                log_line(f"自动清理仓库：先整组卖出本地锻造石，背包腾出 {got} 格")
+                self._refresh_inventories(bridge)
+
+        def process_batch(max_items: int) -> int:
+            sold = 0
+            while sold < max_items:
+                try:
+                    cur = storage_clean_targets(bridge, cap, exclude=self._clean_skip)
+                except BridgeError:
+                    break
+                if not cur:
+                    break
+                try:
+                    st0 = bridge.call("status")
+                    free = int(st0.get("bag_cap", 50)) - int(st0.get("bag_used", 0))
+                except BridgeError:
+                    break
+                if free <= 0:
+                    got = free_bag_slots_by_materials(bridge, 1)
+                    if got <= 0:
+                        log_line("自动清理仓库：背包没有空位且腾不出来，暂时跳过")
+                        break
+                    free = got
+                n_withdraw = min(free, max_items - sold, 8)
+                moved: list[str] = []
+                for _ in range(n_withdraw):
+                    try:
+                        again = storage_clean_targets(bridge, cap, exclude=self._clean_skip)
+                    except BridgeError:
+                        break
+                    if not again:
+                        break
+                    tgt = again[0]
+                    tid = str(tgt.get("id") or "")
+                    r = bridge.call("call", method="withdraw_item", args=[int(tgt["slot"])])
+                    if r.get("result") is not True:
+                        self._clean_skip.add(tid)
+                        log_line(f"自动清理仓库：取出失败 {tgt.get('name_cn') or tid}"
+                                 f"（{r.get('error') or '被拒绝'}）")
+                        break
+                    if not _wait_in_bag(bridge, tid):
+                        log_line("自动清理仓库：物品取出后不在背包，已停止（避免丢物品）")
+                        return sold
+                    moved.append(tid)
+                    time.sleep(1.1)      # 放慢点，连续快速取仓库物品曾让游戏崩过
+                if not moved:
+                    break
+                # 把取出来的这批装备分批卖给商店
+                sold_here = 0
+                shop = find_shop_path(bridge)
+                if not shop:
+                    log_line("自动清理仓库：找不到商店节点，已停止")
+                    break
+                for i in range(0, len(moved), 6):
+                    chunk = moved[i:i + 6]
+                    try:
+                        bag = bridge.call("bag").get("items") or []
+                    except BridgeError:
+                        bag = []
+                    slots = [int(x["slot"]) for x in bag
+                             if str(x.get("id") or "") in set(chunk)]
+                    if not slots:
+                        continue
+                    res = _sell_at_shop(bridge, shop, slots)
+                    got = int(res.get("selected") or 0)
+                    sold_here += got
+                    if not res.get("ok"):
+                        log_line(f"自动清理仓库：出售未完成（{res.get('error')}）")
+                        break
+                    time.sleep(0.5)
+                sold += sold_here
+                # 没卖掉的（商店不收等）先记下来别反复取出，并尽量放回仓库
+                if sold_here < len(moved):
+                    try:
+                        bag = bridge.call("bag").get("items") or []
+                    except BridgeError:
+                        bag = []
+                    moved_set = set(moved)
+                    for x in bag:
+                        xid = str(x.get("id") or "")
+                        if xid not in moved_set:
+                            continue
+                        self._clean_skip.add(xid)
+                        try:
+                            bridge.call("call", method="deposit_item",
+                                        args=[int(x["slot"]), 0])
+                            time.sleep(0.6)
+                        except BridgeError:
+                            pass
+                    break
+            return sold
+
+        try:
+            sold = process_batch(24)
+        except BridgeError as exc:
+            log_line(f"自动清理仓库异常：{exc}")
+            sold = 0
+        if sold:
+            try:
+                st1 = bridge.call("status")
+            except BridgeError:
+                st1 = {}
+            log_line(
+                f"自动清理仓库：卖出 {sold} 件旧装备（金币下轮结算入账），"
+                f"仓库 {store_used}→{st1.get('storage_used', '?')}/{st1.get('storage_cap', store_cap)}，"
+                f"占用 {occupancy * 100:.0f}%→{float(st1.get('occupancy', 0) or 0) * 100:.0f}%")
+            self._refresh_inventories(bridge)
+        return False
+
     def tick_stage(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         st = bridge.call("stage")
         if not st.get("ok"):
@@ -2092,6 +3679,8 @@ class Automation:
         active = int(st.get("active_level", 0))
         run_stage = int(st.get("run_stage", 0))
         running = bool(st.get("running"))
+        if running and active > 0:
+            self._cache_current_roster(bridge, active)
         clears = int(st.get("clears", 0))
         defeats = int(st.get("defeats", 0))
         power = float(st.get("power", 0.0))
@@ -2113,61 +3702,92 @@ class Automation:
 
         safe = max(1, cleared)            # the stage we farm
         xp_stage = int(rules.get("xp_farm_stage", 0) or 0)
-        if 0 < xp_stage <= cleared:
+        # 经验关实测选出的关卡需已在当前难度通关（关卡是按通关进度逐关解锁的）
+        farm_set = bool(0 < xp_stage <= cleared)
+        if farm_set:
             farm = xp_stage               # xp-bench 选出的高效率刷经验关
         else:
             farm = safe
-        frontier = cleared + 1             # the stage we push to
+        frontier = (cleared + 1) if cleared < 107 else 0   # 已通 107 就不再推下一关
+        if self._force_push_from is not None and (cleared > self._force_push_from or not frontier):
+            self._force_push_from = None
         if now < self._guild_sync_hold_until:
             return                         # 刚回城同步公会分解进度，先别急着再开打
         lock_stage = int(rules.get("lock_stage", 0) or 0)
         guild_stage = self.guild_task_stage if not lock_stage else 0
         gold_priority = bool(rules.get("gold_priority"))
         gold_stage = int(rules.get("gold_farm_stage", 0) or 0)
-        gold_fallback = gold_stage if 0 < gold_stage <= cleared else farm
+        gold_stage_ok = 0 < gold_stage <= cleared
+        gold_fallback = gold_stage if gold_stage_ok else farm
+        # 切到新难度后旧难度的金币关号还没解锁：先按正常模式推图，不要原地刷最低关
+        gold_mode = gold_priority and gold_stage_ok
+        if gold_priority and not gold_stage_ok:
+            if not self._gold_wait_logged:
+                self._gold_wait_logged = True
+                log_line(f"刷金币优先：金币关 {gold_stage or '未实测'} 在当前难度尚未解锁/未实测，先正常推图")
+        else:
+            self._gold_wait_logged = False
 
         # ---- 首领巡回（有可打的巡回就打巡回），但锁定关卡、公会指定关卡
         # 或刷金币优先模式不参加巡回：金币优先要稳定刷最优金币关
-        if lock_stage or guild_stage or gold_priority:
+        if lock_stage or guild_stage or gold_mode:
             self._boss_pending = False
             self._boss_idle_since = 0.0
         else:
             br = bridge.call("boss_route")
             if br.get("ok"):
                 available = br.get("available") or []
+                sig = tuple(int(x) for x in available)
                 if not available:
                     self._boss_done = False      # 巡回没了，下次再出现还能打
                     self._boss_pending = False
+                    self._boss_sig = ()
                 elif br.get("in_route"):
                     STATE["boss_route"] = br
                     self._boss_pending = False
                     caption = str(br.get("caption", ""))
                     if caption != self._boss_caption:
                         self._boss_caption = caption
+                        self._boss_idle_since = 0.0      # 换到下一个首领，重新计时
                         log_line(f"正在打首领巡回：{caption}")
                     # in_route 只是从 caption 文本猜出来的（"首领 X / Y"），巡回状态
                     # 残留时会一直为真而人根本没在打——那样这个分支会每轮 return，
                     # 推图彻底停摆。所以用真实战斗态做二次确认。
-                    if running or active > 0:
+                    # 首领关刚打完时 active_level 仍停在该关（last_signal=
+                    # level_completed）但 running 已 False；如果游戏侧没有自动
+                    # 前进到下一首领，不能一直把它当成“正在打”，否则会卡死。
+                    cleared_signal = str(st.get("last_signal") or "") == "level_completed"
+                    if running or (active > 0 and not cleared_signal):
                         self._boss_idle_since = 0.0
                         return
                     if self._boss_idle_since == 0.0:
                         self._boss_idle_since = now
-                        return                      # 刚进巡回，先给游戏一点时间
-                    if now - self._boss_idle_since < 30:
+                        return                      # 刚进巡回/刚打完，先给游戏一点时间
+                    if now - self._boss_idle_since < 60:
                         return
-                    log_line(f"首领巡回没有真正开打（{caption}）-> 放弃本轮，继续推图")
+                    self._stop_boss_route(bridge)
+                    log_line(f"首领巡回没有继续（{caption}）-> 放弃本轮，继续挂机")
                     self._boss_idle_since = 0.0
                     self._boss_caption = ""
                     self._boss_done = True           # 本轮不再尝试巡回
                     self._boss_try_at = now
-                elif not self._boss_done and now - self._boss_try_at > 60:
-                    self._boss_try_at = now
-                    self._boss_done = True
-                    self._boss_pending = True
-                    bridge.call("boss_start")
-                    log_line(f"发现首领巡回（{available}），优先挑战")
-                    return
+                else:
+                    if self._boss_sig and sig != self._boss_sig:
+                        # 剩余首领变少：上一轮打完了部分或中途被打断（自动换装
+                        # 回城等），允许把剩下的巡回续上，而不是永久放弃
+                        self._boss_done = False
+                        self._boss_caption = ""
+                    if not self._boss_done and now - self._boss_try_at > 60:
+                        self._boss_try_at = now
+                        self._boss_done = True
+                        self._boss_pending = True
+                        self._boss_sig = sig
+                        # 巡回期间关掉自动重复/前进可能让打完的首领不会自动接下一个
+                        bridge.call("auto", auto_repeat=True, auto_advance=True)
+                        self._stage_requested_at = now
+                        bridge.call("boss_start")
+                        log_line(f"发现首领巡回（{available}），优先挑战")
+                        return
         if self._boss_pending:
             return          # 巡回正在启动，别去打扰
 
@@ -2175,15 +3795,46 @@ class Automation:
         if self.defeats >= int(rules.get("defeat_back_after", 3)):
             self.defeats = 0
             self.pushing = False
+            self._force_push_from = None
             self.last_power = power
             self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
-            save_push_retry(self.next_push_at)
+            save_push_retry(self.next_push_at, self.last_power)
             bridge.call("auto", auto_advance=False, auto_repeat=True)
-            fallback = gold_fallback if gold_priority else farm
+            fallback = gold_fallback if gold_mode else farm
+            if fallback == farm and farm_set and farm != frontier:
+                # 连续阵亡就发生在经验关本身：说明这关实测安全但实战打不过，
+                # 清空经验关设置回到最高已通关，避免死循环
+                rules["xp_farm_stage"] = 0
+                try:
+                    save_rules(rules)
+                except OSError:
+                    pass
+                STATE["rules"] = rules
+                farm_set = False
+                farm = max(1, cleared)
+                fallback = farm
+                log_line(f"经验关连续阵亡，已清空经验挂机关，改回最高已通关（{farm} 关）")
+            self._stage_requested_at = now
             bridge.call("start_stage", stage=fallback)
             log_line(f"连续 {rules.get('defeat_back_after', 3)} 次阵亡 -> 回退关卡 {fallback} 挂机，"
                      f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
             return
+
+        # 冷却期内战力明显上涨（飞升后从 1 级重新练级时涨得很快）就提前再试推图。
+        # 注意：开着「刷金币优先」时也要提前试——之前 107 关就是战力从 11.3 万涨到
+        # 13.9 万明明能过了，却因为金币优先模式被跳过，一直没有自动打。
+        gain_need = 1.0 + float(rules.get("push_retry_power_gain", 0.03))
+        if (now < self.next_push_at and not (lock_stage or guild_stage)
+                and self.last_power > 0 and gain_need > 1.0
+                and power >= self.last_power * gain_need):
+            log_line(f"战力 {self.last_power:.0f}→{power:.0f} 已涨过提前重试线"
+                     f"（+{(gain_need - 1.0) * 100:.0f}%），提前再试推图")
+            self.next_push_at = 0.0
+            save_push_retry(0.0, power)
+            self.last_power = power
+            self._force_push_from = cleared
+            if gold_mode:
+                log_line("刷金币优先期间也优先试一次新关卡（打赢/打不动后自动回去刷金币）")
 
         # Where do we want to be?  After a defeat we stay on the safe stage
         # until the retry window is over; otherwise we push the frontier.
@@ -2192,13 +3843,24 @@ class Automation:
         elif guild_stage:
             # 公会契约指定了固定关卡击杀任务：优先去把它做完
             target = guild_stage
-        elif gold_priority:
+        elif gold_mode and self._force_push_from is None:
             # 刷金币优先：固定刷实测金币/小时最高的关卡，不推图/不巡回
             target = gold_fallback
+        elif not frontier:
+            # 当前难度 107 已通关：在最高关挂机，等高难度解锁后自动切换
+            target = farm
         elif now < self.next_push_at:
             # 冷却期内留在挂机关（默认最高已通关；设了 xp_farm_stage 就刷
             # 经验效率最高的关）。这里不能要求 defeats > 0：卡关（打不动但
             # 没死）时阵亡数是 0，那样刚退回去下一轮又会被推回瓶颈关。
+            # 开了自动狩猎时优先去能推进狩猎图鉴升阶的关卡刷物种。
+            hunt = self.hunt_pick_stage(bridge, rules, cleared) if rules.get("auto_hunt", True) else 0
+            target = hunt or farm
+        elif (farm_set and self.last_power > 0 and gain_need > 1.0
+              and power < self.last_power * gain_need):
+            # 经验效率优先：既然经验关实测选出了当前效率最高的关卡（xp_farm_stage），
+            # 平时就刷它；等战力涨过提前重试线（默认 +3%）再去试下一关推图，
+            # 推图成功/受阻后仍回到最优经验关，不再一直慢慢磨低效关卡。
             target = farm
         else:
             target = frontier
@@ -2218,8 +3880,9 @@ class Automation:
                         log_line(f"关卡 {target} 已有 {minutes} 分钟打不动任何怪 -> 退回 {farm} 挂机")
                         self._last_defeated = -1
                         self._last_defeated_at = now
+                        self._force_push_from = None
                         self.next_push_at = now + float(rules.get("push_retry_minutes", 120)) * 60.0
-                        save_push_retry(self.next_push_at)
+                        save_push_retry(self.next_push_at, self.last_power)
                         bridge.call("auto", auto_advance=False, auto_repeat=True)
                         bridge.call("start_stage", stage=farm)
                         return
@@ -2248,7 +3911,145 @@ class Automation:
                 self.pushing = False
                 log_line(f"挂机关卡 {target}")
         else:
-            log_line(f"无法开始关卡 {target}：{res.get('error')}")
+            err = str(res.get("error") or "")
+            log_line(f"无法开始关卡 {target}：{err}")
+            if "locked" in err.lower():
+                # 这关现在进不去（如首领次数用完的 76 关）：拉黑并立刻换狩猎目标
+                self._hunt_bad_stages.add(target)
+                self._hunt_can_cache[target] = False
+                self._hunt_stage = 0
+                self._hunt_check_at = 0.0
+                self._hunt_species_stages = None
+
+    def _inventory_hud(self, bridge: Bridge) -> str:
+        """背包界面节点路径（调用它自己的装备方法，等价于玩家手动点“装备”）。"""
+        if self._inventory_hud_path:
+            probe = bridge.call("node", path=self._inventory_hud_path, prop="is_open")
+            if probe.get("ok"):
+                return self._inventory_hud_path
+            self._inventory_hud_path = ""
+        for hit in bridge.call("tree").get("hits", []):
+            if str(hit.get("script") or "").endswith("inventory_hud.gd"):
+                self._inventory_hud_path = str(hit.get("path") or "")
+                break
+        return self._inventory_hud_path
+
+    def _equip_via_inventory_ui(self, bridge: Bridge, slot: int, kind: str,
+                                item_id: str) -> bool:
+        """用背包界面自己的装备方法换装（= 玩家手动点“装备”的同一条路径）。
+
+        实测背包界面关闭时它内部的背包快照可能过期，对部分格子不生效；
+        所以没打开时先 toggle() 打开并等界面刷新，换完再关回原状态。
+        """
+        try:
+            hud = self._inventory_hud(bridge)
+        except BridgeError:
+            return False
+        if not hud:
+            return False
+
+        def _worn() -> str:
+            try:
+                eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+            except BridgeError:
+                return ""
+            return str(eq.get(kind, "") or "")
+
+        opened = False
+        try:
+            try:
+                was_open = bool(bridge.call("node", path=hud, prop="is_open").get("value"))
+            except BridgeError:
+                was_open = True
+            if not was_open:
+                bridge.call("callnode", path=hud, method="toggle")
+                opened = True
+                time.sleep(1.2)
+            try:
+                bridge.call("callnode", path=hud, method="_equip_inventory", args=[slot, kind])
+            except BridgeError:
+                pass
+            for _ in range(6):
+                time.sleep(0.5)
+                if _worn() == str(item_id):
+                    return True
+            try:
+                bridge.call("callnode", path=hud, method="_select_inventory", args=[slot])
+                time.sleep(0.4)
+                bridge.call("callnode", path=hud, method="_equip_selected")
+            except BridgeError:
+                pass
+            for _ in range(8):
+                time.sleep(0.5)
+                if _worn() == str(item_id):
+                    return True
+            return False
+        finally:
+            if opened:
+                try:
+                    bridge.call("callnode", path=hud, method="toggle")
+                except BridgeError:
+                    pass
+
+    def _equip_with_intent(self, bridge: Bridge, slot: int, kind: str,
+                           item_id: str, cur_id: str) -> tuple[bool, str]:
+        """换装：直接 HeroState.equip；失败时（典型是旧装备为 Steam 在线库存
+        物品带在线锁，equip() 返回 false）改用背包界面自己的
+        `_equip_inventory(index, kind)` —— 与玩家手动点“装备”完全一致（实测能
+        换下 Steam 在线锁护腿；界面没开时会先自动打开再操作，换完关回）。
+        再不行才兜底先 HeroState.unequip(kind) 等它异步生效后穿新装备。
+        失败尽量把旧装备穿回去。"""
+        def _equipment() -> dict:
+            return bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+
+        def _bag_slot(iid: str) -> int | None:
+            bag = bridge.call("bag").get("items") or []
+            return next((int(x["slot"]) for x in bag if str(x.get("id")) == iid), None)
+
+        try:
+            res = bridge.call("equip", index=slot, kind=kind)
+        except BridgeError as exc:
+            return False, str(exc)
+        time.sleep(1.0)
+        if str(_equipment().get(kind, "")) == str(item_id):
+            return True, ""
+        # 走背包界面自己的装备方法（真玩家点按钮走的同一条路）
+        if self._equip_via_inventory_ui(bridge, slot, kind, item_id):
+            return True, ""
+        if not cur_id or cur_id == item_id:
+            return False, str(res.get("error") or "未生效")
+        # 最后兜底：先脱下来再穿新装备（在线脱装是异步的，多等几秒）
+        try:
+            ures = bridge.call("call", method="unequip", args=[kind])
+        except BridgeError as exc:
+            return False, f"直接/界面换装失败；unequip 调用失败：{exc}"
+        for _ in range(10):
+            time.sleep(0.6)
+            if str(_equipment().get(kind, "") or "") == "":
+                break
+        if str(_equipment().get(kind, "") or "") != "":
+            return False, (f"直接/界面换装失败({res.get('error') or '未生效'})；"
+                           f"旧装备 unequip 未生效({ures.get('error') or ures.get('result')})")
+        new_slot = _bag_slot(item_id)
+        err = "新装备不在背包"
+        if new_slot is not None:
+            try:
+                r2 = bridge.call("equip", index=new_slot, kind=kind)
+            except BridgeError as exc:
+                r2 = {"ok": False, "error": str(exc)}
+            time.sleep(1.0)
+            if str(_equipment().get(kind, "")) == str(item_id):
+                return True, ""
+            err = str(r2.get("error") or "新装备 equip 未生效")
+        # 失败：尽量把旧装备穿回去，避免空槽
+        old_slot = _bag_slot(cur_id)
+        if old_slot is not None:
+            try:
+                bridge.call("equip", index=old_slot, kind=kind)
+                time.sleep(0.8)
+            except BridgeError:
+                pass
+        return False, f"先脱后装失败：{err}"
 
     def tick_equip(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         gear = bridge.call("gear")
@@ -2271,13 +4072,17 @@ class Automation:
             tol = abs(float(rules.get("equip_power_tolerance_pct", 0.02)))
             kept = []
             for pick in picks:
+                pick_key = f"{pick.get('kind')}:{pick.get('id')}"
+                if now < self._equip_skip_until.get(pick_key, 0.0):
+                    continue              # 连续未生效过，冷却后再试
                 cand_raw0 = inst.get(str(pick.get("id")))
                 if isinstance(cand_raw0, dict) and (bool(cand_raw0.get("sealed"))
                                                     or not bool(cand_raw0.get("revealed", True))):
                     continue              # 未鉴定的封印装备不能直接穿
+                cur_id = str(eq.get(pick.get("kind"), "") or "")
                 gain = float(pick.get("gain", 0.0) or 0.0)
                 base = max(1.0, float(pick.get("equipped_power", 0.0) or 0.0))
-                cur_raw = inst.get(str(eq.get(pick.get("kind"), "")))
+                cur_raw = inst.get(cur_id)
                 cand_raw = inst.get(str(pick.get("id")))
                 if (isinstance(cur_raw, dict) and isinstance(cand_raw, dict)
                         and gain <= tol * base):
@@ -2313,16 +4118,23 @@ class Automation:
                 if slot is None:
                     continue
                 before_power = self._status_power(bridge)
-                res = bridge.call("equip", index=slot, kind=pick["kind"])
-                if not res.get("ok"):
-                    log_line(f"自动装备 {pick['kind']} 失败：{res.get('error')}")
-                    continue
-                time.sleep(1.0)
-                eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+                ok, err = self._equip_with_intent(
+                    bridge, slot, str(pick["kind"]), str(pick.get("id")),
+                    str(pick.get("equipped_id") or ""))
                 after_power = self._status_power(bridge)
-                if str(eq_after.get(pick["kind"], "")) != str(pick.get("id")):
-                    log_line(f"自动装备 {pick['kind']} 未生效（服务器未确认）")
+                if not ok:
+                    n = self._equip_fail_counts.get(key, 0) + 1
+                    self._equip_fail_counts[key] = n
+                    if n >= 2:
+                        self._equip_skip_until[key] = now + 1800
+                        self._equip_fail_counts.pop(key, None)
+                        log_line(f"自动装备 {pick['kind']} 连续 {n} 次未生效，暂停尝试 30 分钟"
+                                 f"（{pick.get('id')}；{err}）")
+                    else:
+                        log_line(f"自动装备 {pick['kind']} 未生效（{n}/2：{err}），稍后重试")
                     continue
+                self._equip_fail_counts.pop(key, None)
+                self._equip_skip_until.pop(key, None)
                 if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
                     self._revert_equip(bridge, str(pick["kind"]), str(pick["id"]),
                                        str(pick.get("equipped_id") or ""),
@@ -2353,15 +4165,12 @@ class Automation:
             if slot is None:
                 continue
             before_power = self._status_power(bridge)
-            res = bridge.call("equip", index=slot, kind=cand["kind"])
-            if not res.get("ok"):
-                log_line(f"智能换装 {cand['kind']} 失败：{res.get('error')}")
-                continue
-            time.sleep(1.0)
-            eq_after = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+            ok, err = self._equip_with_intent(
+                bridge, slot, str(cand["kind"]), str(cand.get("id")),
+                str(cand.get("equipped_id") or ""))
             after_power = self._status_power(bridge)
-            if str(eq_after.get(cand["kind"], "")) != str(cand.get("id")):
-                log_line(f"智能换装 {cand['kind']} 未生效（服务器未确认）")
+            if not ok:
+                log_line(f"智能换装 {cand['kind']} 未生效：{err}")
                 continue
             if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
                 self._revert_equip(bridge, str(cand["kind"]), str(cand["id"]),
@@ -2430,7 +4239,7 @@ class Automation:
             note = "empty"
             if note != self._museum_reserve_note:
                 self._museum_reserve_note = note
-                log_line("博物馆当前没有可直接捐赠的展品（事件物品/强化等级不足），无法预留")
+                log_line("博物馆当前没有可直接捐赠的展品（事件物品/强化等级不足或展品暂时冷却）")
             return False
         if need > 0:
             ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
@@ -2448,6 +4257,12 @@ class Automation:
             targets = ordered[reserve:]       # 保留需要物品最少的几个
             self._museum_reserve_note = f"light:{len(targets)}"
         else:
+            self._museum_hold_stage = False
+            return False
+        # 被服务器判 item_not_owned 的旧物品展品冷却 30 分钟，避免死循环
+        targets = [row for row in targets
+                   if now >= self._museum_bad_orders.get(str(row.get("id") or ""), 0.0)]
+        if not targets:
             self._museum_hold_stage = False
             return False
         # 1.0.4：战斗中捐赠返回 status=battle（被拒绝），必须先回城
@@ -2474,12 +4289,40 @@ class Automation:
             oid = str(row.get("id") or "")
             if not oid:
                 continue
+            try:
+                prog_before = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
+            except BridgeError:
+                prog_before = None
             res = bridge.call("museum_light", order_id=oid)
             got_lit = False
             for r in res.get("lit", []):
                 got_lit = True
                 lit += 1
                 log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}")
+            for r in res.get("pending", []):
+                # pending 只是已提交，等服务器确认（progress 变化）才算成功
+                ok = False
+                deadline = time.time() + 12.0
+                while time.time() < deadline:
+                    time.sleep(1.0)
+                    try:
+                        prog_now = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
+                    except BridgeError:
+                        continue
+                    if prog_now != prog_before:
+                        ok = True
+                        break
+                if ok:
+                    got_lit = True
+                    lit += 1
+                    self._museum_bad_orders.pop(oid, None)
+                    save_museum_bad_orders(self._museum_bad_orders)
+                    log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}（服务器已确认）")
+                else:
+                    self._museum_bad_orders[oid] = time.time() + 1800
+                    save_museum_bad_orders(self._museum_bad_orders)
+                    log_line(f"博物馆捐赠未确认 {r.get('order')}（物品 {r.get('items')} "
+                             "可能服务器不认/未登记，30 分钟内不再尝试该展品）")
             errs = res.get("errors", [])
             for r in errs:
                 log_line(f"博物馆点亮失败 {r.get('order')}：{r.get('error')}")
@@ -2558,6 +4401,9 @@ class Automation:
                         cap_req = cap
                 cand = bridge.call("candidates", cap=cap_req)
                 cands = cand.get("candidates", []) if cand.get("ok") else []
+                # Steam 来源装备本地分解会返回 invalid（要游戏内走服务器分解），别选
+                cands = [c for c in cands
+                         if not str(c.get("id") or "").startswith("steam_")]
                 matched = []
                 for c in cands:
                     if g_rarity and str(c.get("rarity") or "") != g_rarity:
@@ -2576,12 +4422,20 @@ class Automation:
                     guild_slots = [int(c["slot"]) for c in matched[:take]]
                     guild_take = len(guild_slots)
                     guild_label = " ".join(x for x in (g_rarity, g_slot) if x)
+                else:
+                    key = f"{g.get('id')}|nolocal|{g_rarity}|{g_slot}"
+                    if key != self._guild_dismantle_skip_logged:
+                        self._guild_dismantle_skip_logged = key
+                        log_line("公会分解任务：背包里暂无可本地分解的装备"
+                                 "（Steam 来源物品无法本地分解，不再重复尝试）")
         normal_slots: list[int] = []
         if occ_fire:
             remain_limit = max(0, limit - len(guild_slots))
             if remain_limit:
                 data = bridge.call("candidates")
                 cands = data.get("candidates", [])
+                cands = [c for c in cands
+                         if not str(c.get("id") or "").startswith("steam_")]
                 if rules.get("auto_sell", True):
                     # 要拿去卖钱的稀有度别拆成材料
                     sell_rank = int(RARITY_ORDER.get(str(rules.get("sell_rarity", "Common")), 0))
@@ -2596,6 +4450,14 @@ class Automation:
             log_line(f"分解失败：{result.get('error')}")
             return
         res = result.get("result", {})
+        res_status = str(res.get("status") or "") if isinstance(res, dict) else ""
+        if res_status != "dismantled":
+            # 分解没生效（如 Steam 来源/被锁/服务器拒绝）就别记账，也别刷屏
+            if res_status != self._salvage_fail_logged:
+                self._salvage_fail_logged = res_status
+                log_line(f"分解未生效（{res_status or 'unknown'}），已跳过这 {len(slots)} 件")
+            return
+        self._salvage_fail_logged = ""
         if guild_take and isinstance(g, dict):
             g["need"] = max(0, int(float(g.get("need") or 0)) - guild_take)
             mid = str(g.get("id") or "")
@@ -2650,241 +4512,580 @@ def automation_loop(auto: Automation, stop: threading.Event, interval: float) ->
 
 PANEL_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mini Legends Idle 挂机助手</title>
 <style>
-:root{--bg:#0e1116;--card:#161b22;--line:#232a33;--fg:#e6edf3;--dim:#8b949e;
---ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}
+:root{color-scheme:dark;--bg:#0e1116;--panel:#171c23;--inset:#12171e;--line:#2b323d;--text:#e7e9ee;--muted:#8e98a8;
+--gold:#e5ba73;--gold-dim:#3d3222;--green:#7bd1a8;--red:#ef9b9b;--blue:#7cb7ff;
+--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff;--r0:#8b949e;--r1:#3fb950;--r2:#58a6ff;--r3:#bc8cff;--r4:#d29922;--r5:#f85149}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 "Microsoft YaHei",system-ui,sans-serif}
-header{display:flex;align-items:center;gap:16px;padding:10px 16px;background:var(--card);
-border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
-header h1{font-size:15px;margin:0;font-weight:600}
-.badge{padding:2px 9px;border-radius:11px;font-size:12px;border:1px solid var(--line)}
-.badge.on{background:rgba(63,185,80,.15);color:var(--ok);border-color:rgba(63,185,80,.4)}
-.badge.off{background:rgba(248,81,73,.12);color:var(--bad);border-color:rgba(248,81,73,.35)}
-.badge.wait{background:rgba(210,153,34,.12);color:var(--warn);border-color:rgba(210,153,34,.35)}
-main{display:grid;grid-template-columns:1fr 340px;gap:14px;padding:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:12px;margin-bottom:14px}
-.card h2{font-size:13px;margin:0 0 10px;color:var(--dim);font-weight:600;text-transform:none}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:5px}
-.slot{background:#11161d;border:1px solid var(--line);border-radius:5px;padding:5px 6px;font-size:11px;
-overflow:hidden;position:relative}
-.slot.empty{opacity:.35}
-.slot .nm{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.6 "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif}
+button,input,select{font:inherit;color:var(--text)}
+button{cursor:pointer}
+h1,h2,h3,p{margin:0}
+small{color:var(--muted)}
+[hidden]{display:none!important}
+.topbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 18px;background:linear-gradient(180deg,#1a212a,#151a21);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:10px;min-width:210px}
+.brand-mark{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:18px;background:radial-gradient(circle at 30% 25%,#4a3a22,#1d1710);border:1px solid #6f5937;color:var(--gold)}
+.brand strong{display:block;font-size:14px;letter-spacing:.4px;font-weight:650}
+.brand strong span{color:var(--gold);font-weight:500}
+.brand small{display:block;font-size:10px;margin-top:1px}
+.topbar-status{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:260px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;font-size:11px;border:1px solid var(--line);background:var(--inset);color:var(--muted);white-space:nowrap}
+.pill.on{color:var(--green);border-color:#38614c;background:#183025}
+.pill.off{color:var(--red);border-color:#633b43;background:#352327}
+.pill.wait{color:var(--warn);border-color:#5a4823;background:#2a2416}
+.pill.bad{color:var(--red);border-color:#633b43;background:#352327}
+.topbar-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.clock{font-size:11px;color:var(--muted);min-width:56px;text-align:right;font-variant-numeric:tabular-nums}
+.btn,.tbtn,.chip{background:#21262d;border:1px solid var(--line);border-radius:7px;padding:5px 11px;font-size:12px;color:var(--text);cursor:pointer;transition:.12s}
+.btn:hover,.chip:hover{background:#2d333b;border-color:#3d444d}
+.btn.primary{background:rgba(88,166,255,.16);border-color:rgba(88,166,255,.45);color:var(--accent)}
+.btn.gold{background:rgba(229,186,115,.13);border-color:#6f5937;color:var(--gold)}
+.btn.ok{background:rgba(63,185,80,.16);border-color:rgba(63,185,80,.5);color:var(--ok)}
+.btn.warn{background:rgba(210,153,34,.13);border-color:#5a4823;color:var(--warn)}
+.btn.danger{background:rgba(248,81,73,.1);border-color:#5a2c30;color:var(--red)}
+.btn.small{padding:3px 8px;font-size:11px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;align-items:center;padding:0 18px;background:#131820;border-bottom:1px solid var(--line);position:sticky;top:55px;z-index:19}
+.tab{background:transparent;border:0;border-bottom:2px solid transparent;padding:10px 14px;font-size:12px;color:var(--muted);cursor:pointer}
+.tab:hover{color:var(--text)}
+.tab.active{color:var(--gold);border-bottom-color:var(--gold)}
+#monitor{margin-left:auto;font-size:11px;color:var(--green);padding:4px 0}
+#monitor.paused{color:var(--warn)}
+main{padding:14px 18px 26px;max-width:1440px;margin:0 auto}
+.page{display:block}
+.page[hidden]{display:none!important}
+.page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:2px 0 12px}
+.page-heading h1{font-size:19px;font-weight:650;letter-spacing:.3px}
+.page-heading p{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.7}
+.heading-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:12px}
+.panel-title{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--gold);font-weight:600;margin-bottom:10px}
+.panel-title small{font-weight:400}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:9px;margin-bottom:12px}
+.metric{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 13px;min-width:0}
+.metric span{display:block;font-size:11px;color:var(--muted)}
+.metric strong{display:block;font-size:19px;font-weight:650;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric small{display:block;font-size:10px;margin-top:2px}
+.bar{height:8px;background:#0d1117;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3fb950,#d29922 70%,#f85149);transition:width .4s}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:9px}
+.row:last-child{margin-bottom:0}
+.seg{display:inline-flex;gap:4px;padding:4px;background:var(--inset);border:1px solid var(--line);border-radius:9px;flex-wrap:wrap}
+.chip{border-radius:7px;padding:5px 12px;font-size:12px;background:transparent;border-color:transparent;color:var(--muted)}
+.chip:hover{color:var(--text);background:#1c242e}
+.chip.on{background:rgba(229,186,115,.14);border-color:#6f5937;color:var(--gold)}
+.switch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.switch-card{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;background:var(--inset);border:1px solid var(--line);border-radius:9px;cursor:pointer;transition:.12s}
+.switch-card:hover{border-color:#4a5668}
+.switch-card input{accent-color:var(--gold);width:16px;height:16px;margin:2px 0 0;flex-shrink:0;cursor:pointer}
+.switch-card strong{display:block;font-size:12px;font-weight:500}
+.switch-card small{display:block;font-size:10px;line-height:1.65;margin-top:2px;color:var(--muted)}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:9px}
+.field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+.field input,.field select{background:var(--inset);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;color:var(--text);width:100%}
+.field input:focus,.field select:focus{outline:2px solid var(--gold);outline-offset:1px}
+.hint{font-size:11px;color:var(--muted);line-height:1.8}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed #20262e;font-size:12px}
+.kv:last-child{border-bottom:0}
+.kv span:first-child{color:var(--muted)}
 .pick{user-select:all;-webkit-user-select:all;cursor:copy}
-.slot .id{font-size:9px;color:#6e7681}
-.r0{border-left:3px solid #8b949e}.r1{border-left:3px solid #3fb950}
-.r2{border-left:3px solid #58a6ff}.r3{border-left:3px solid #bc8cff}
-.r4{border-left:3px solid #d29922}.r5{border-left:3px solid #f85149}
-.bar{height:8px;background:#11161d;border-radius:4px;overflow:hidden;border:1px solid var(--line)}
-.bar>i{display:block;height:100%;background:linear-gradient(90deg,#3fb950,#d29922 70%,#f85149)}
-.kv{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed #20262e}
-.kv span:first-child{color:var(--dim)}
 table{width:100%;border-collapse:collapse}
-td,th{padding:4px 6px;text-align:left;border-bottom:1px solid #20262e}
-th{color:var(--dim);font-weight:600}
-button{background:#21262d;color:var(--fg);border:1px solid var(--line);border-radius:6px;
-padding:5px 10px;cursor:pointer;font-size:12px}
-button:hover{background:#2d333b;border-color:#3d444d}
-button.p{background:rgba(88,166,255,.15);border-color:rgba(88,166,255,.4);color:var(--accent)}
-button.ok{background:rgba(63,185,80,.18);border-color:rgba(63,185,80,.5);color:var(--ok)}
-button.warn{background:rgba(210,153,34,.15);border-color:rgba(210,153,34,.45);color:var(--warn)}
-.row{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:9px}
-label.sw{display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px}
-input[type=number],select{background:#0d1117;color:var(--fg);border:1px solid var(--line);
-border-radius:5px;padding:3px 5px;width:78px;font-size:12px}
-select{width:auto}
-.log{font-family:Consolas,monospace;font-size:11px;height:340px;overflow:auto;
-background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:8px;white-space:pre-wrap}
-.log div{color:#9fb0c0}.log div:last-child{color:var(--fg)}
-.hint{color:var(--dim);font-size:11px}
+td,th{padding:5px 6px;text-align:left;border-bottom:1px solid #20262e;font-size:12px}
+th{color:var(--muted);font-weight:600;font-size:11px}
+.table-wrap{overflow:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:6px}
+.slot{background:#11161d;border:1px solid var(--line);border-radius:8px;padding:7px 4px 5px;font-size:11px;overflow:hidden;min-width:0;text-align:center}
+.slot .icon{width:38px;height:38px;margin:0 auto 5px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:20px;line-height:1;background:#0d1117;border:1px solid #2b323d;padding:1px;overflow:hidden}
+.slot .icon .tile{display:block;width:34px;height:34px;background-repeat:no-repeat;background-size:272px 272px;background-color:transparent}
+.slot .nm{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot .id{font-size:9px;color:#6e7681;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r0{border-left:3px solid var(--r0)}.r1{border-left:3px solid var(--r1)}.r2{border-left:3px solid var(--r2)}
+.r3{border-left:3px solid var(--r3)}.r4{border-left:3px solid var(--r4)}.r5{border-left:3px solid var(--r5)}
+.slot.r0 .icon{border-color:#5a6470;background:#1a2028}
+.slot.r1 .icon{border-color:#2f7a52;background:#13251c}
+.slot.r2 .icon{border-color:#2f5f9a;background:#12203a}
+.slot.r3 .icon{border-color:#6a4b9a;background:#211834}
+.slot.r4 .icon{border-color:#8a6a2f;background:#2a2113}
+.slot.r5 .icon{border-color:#8f3b3b;background:#2c1717}
+.log{font-family:Consolas,monospace;font-size:11px;height:52vh;min-height:280px;overflow:auto;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px;white-space:pre-wrap;line-height:1.75}
+.log div{color:#9fb0c0;padding:1px 0}
+.log div:last-child{color:var(--text)}
+.log .tag-hunt{color:var(--gold)}
+.log .tag-fail{color:var(--red)}
+.log .tag-ok{color:var(--green)}
+.search{background:var(--inset);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:12px;min-width:200px;flex:1;max-width:320px}
+.footnote{font-size:10px;color:var(--muted);margin-top:8px;line-height:1.8}
+@media(max-width:760px){main{padding:12px}.topbar{gap:8px}.tabs{top:auto;position:static}.brand small{display:none}}
 </style></head><body>
-<header>
-  <h1>Mini Legends Idle 挂机助手</h1>
-  <span class="badge" id="b-game">游戏 -</span>
-  <span class="badge" id="b-link">bridge -</span>
-  <span class="badge" id="b-auto">自动化 -</span>
-  <span class="badge" id="b-stage">关卡 -</span>
-  <span class="badge" id="b-occ">占用 -</span>
-  <span class="hint" id="clock"></span>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">⚔</div>
+    <div><strong>MINI LEGENDS IDLE <span>挂机助手</span></strong><small>自动挂机 · 飞升 · 公会 · 博物馆 · 狩猎图鉴</small></div>
+  </div>
+  <div class="topbar-status">
+    <span class="pill" id="b-game">游戏 -</span>
+    <span class="pill" id="b-link">bridge -</span>
+    <span class="pill" id="b-auto">自动化 -</span>
+    <span class="pill" id="b-stage">关卡 -</span>
+    <span class="pill" id="b-occ">占用 -</span>
+    <span class="pill" id="b-gold">金币 -</span>
+  </div>
+  <div class="topbar-actions">
+    <button id="btn-pause" class="btn primary" onclick="togglePause()">⏸ 暂停自动化</button>
+    <button class="btn ghost" onclick="act('enter')">进入世界</button>
+    <button class="btn danger" onclick="act('stop')">退出助手</button>
+    <span class="clock" id="clock"></span>
+  </div>
 </header>
+<nav class="tabs">
+  <button class="tab active" data-tab="overview">概览</button>
+  <button class="tab" data-tab="automation">自动化设置</button>
+  <button class="tab" data-tab="gear">背包与仓库</button>
+  <button class="tab" data-tab="museum">博物馆 · 狩猎</button>
+  <button class="tab" data-tab="logs">日志</button>
+  <button class="tab" data-tab="about">反馈</button>
+  <span id="monitor">● 运行中</span>
+</nav>
 <main>
-<div>
-  <div class="card">
-    <h2>背包 / 仓库占用</h2>
-    <div class="bar"><i id="occbar" style="width:0%"></i></div>
-    <div style="margin-top:9px" id="stats"></div>
+<!-- ============ 概览 ============ -->
+<section class="page" id="page-overview">
+  <div class="page-heading">
+    <div><h1>总览</h1><p id="ov-sub">实时读取游戏状态，每秒刷新。</p></div>
+    <div class="heading-actions">
+      <button class="btn" onclick="act('equip')">立即换装</button>
+      <button class="btn" onclick="act('salvage')">立即分解</button>
+      <button class="btn" onclick="act('start_game')">启动游戏</button>
+      <button class="btn gold" onclick="saveRules()">保存规则</button>
+    </div>
   </div>
-  <div class="card">
-    <h2>装备与战力</h2>
-    <table><thead><tr><th>部位</th><th>当前装备</th><th>当前战力</th><th>更优装备</th><th>预计战力</th><th>提升</th></tr></thead>
-    <tbody id="gear"></tbody></table>
+  <div class="metrics" id="metrics"></div>
+  <div class="panel">
+    <div class="panel-title">占用与材料 <small id="occ-text"></small></div>
+    <div class="bar"><i id="occbar"></i></div>
+    <div class="row" style="margin-top:10px" id="stats"></div>
   </div>
-  <div class="card">
-    <h2>博物馆</h2>
-    <div id="museum"></div>
+  <div class="panel">
+    <div class="panel-title">策略快捷选择</div>
+    <div class="row">
+      <div class="seg" id="mode-seg">
+        <button class="chip" id="chip-hunt" onclick="toggleRule('auto_hunt')">🏹 自动狩猎</button>
+        <button class="chip" id="chip-gold" onclick="toggleGoldMode()">💰 刷金币优先</button>
+        <button class="chip" id="chip-museum" onclick="toggleRule('auto_museum')">🏛 自动博物馆</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="seg">
+        <button class="chip" onclick="act('set_stage',{stage:parseInt(document.getElementById('ov-stage').value||'0',10)})">切到关卡</button>
+      </div>
+      <input class="search" id="ov-stage" type="number" min="1" placeholder="输入关卡号" style="max-width:120px;flex:0 0 110px">
+      <button class="btn small" onclick="lockCurrent()">🔒 锁定当前关卡</button>
+      <button class="btn small" onclick="act('unlock')">解除锁定</button>
+      <span class="hint" id="lock-hint"></span>
+    </div>
+    <div class="row">
+      <span class="hint" id="rules-hint"></span>
+    </div>
   </div>
-  <div class="card">
-    <h2>背包物品 <span class="hint" id="bagcount"></span></h2>
+  <div class="panel">
+    <div class="panel-title">装备与战力</div>
+    <div class="table-wrap"><table><thead><tr><th>部位</th><th>当前装备</th><th>战力</th><th>更优装备</th><th>预计</th><th>提升</th></tr></thead>
+    <tbody id="gear-ov"></tbody></table></div>
+  </div>
+</section>
+<!-- ============ 自动化设置 ============ -->
+<section class="page" id="page-automation" hidden>
+  <div class="page-heading">
+    <div><h1>自动化设置</h1><p>点选开关即时生效并保存到本机规则文件。</p></div>
+    <div class="heading-actions">
+      <button class="btn" onclick="act('enter')">进入世界</button>
+      <button class="btn" onclick="act('salvage')">立即分解</button>
+      <button class="btn gold" onclick="saveRules()">保存规则</button>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">功能开关</div>
+    <div class="switch-grid" id="switch-grid"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">关卡与推图</div>
+    <div class="field-grid">
+      <label class="field">锁定关卡（0=不锁）<input type="number" id="lock_stage" min="0"></label>
+      <label class="field">经验挂机关（0=最高已通）<input type="number" id="xp_farm_stage" min="0"></label>
+      <label class="field">金币挂机关（刷金币优先）<input type="number" id="gold_farm_stage" min="0"></label>
+      <label class="field">连续阵亡回退次数<input type="number" id="defeat_back_after" min="1" max="20"></label>
+      <label class="field">推图冷却（分钟）<input type="number" id="push_retry_minutes" min="0"></label>
+      <label class="field">战力提升提前重试（%）<input type="number" id="push_retry_power_gain" step="0.01" min="0"></label>
+      <label class="field">卡关判定（分钟）<input type="number" id="push_stall_minutes" min="1"></label>
+      <label class="field">每关经验实测秒数<input type="number" id="xp_bench_seconds" min="5"></label>
+      <label class="field">每关金币实测秒数<input type="number" id="gold_bench_seconds" min="5"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="hint">切到关卡</label>
+      <input class="search" id="set_stage" type="number" min="1" placeholder="关卡号" style="max-width:120px;flex:0 0 110px">
+      <button class="btn small" onclick="act('set_stage',{stage:parseInt(document.getElementById('set_stage').value||'0',10)})">切换</button>
+      <button class="btn small" onclick="act('lock_stage',{stage:parseInt(document.getElementById('set_stage').value||'0',10)})">锁定</button>
+      <button class="btn small" onclick="act('unlock')">解锁</button>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">分解与出售</div>
+    <div class="field-grid">
+      <label class="field">自动分解上限<select id="rarity_cap"><option>Common</option><option>Uncommon</option><option>Rare</option><option>Epic</option><option>Legendary</option><option>Excellent</option></select></label>
+      <label class="field">保留档（该档及以上不拆）<select id="keep_rarity"><option>Epic</option><option>Legendary</option><option>Excellent</option></select></label>
+      <label class="field">触发方式<select id="trigger"><option value="occupancy">占用率阈值</option><option value="bag_full">背包满</option><option value="always">始终</option></select></label>
+      <label class="field">占用率阈值（0~1）<input type="number" id="occupancy_threshold" step="0.05" min="0" max="1"></label>
+      <label class="field">每批分解件数<input type="number" id="batch_size" min="1" max="50"></label>
+      <label class="field">自动出售到哪一档<select id="sell_rarity"><option>Common</option><option>Uncommon</option><option>Rare</option></select></label>
+      <label class="field">出售检查间隔（秒）<input type="number" id="sell_interval_seconds" min="5"></label>
+      <label class="field">保留普通锻造石<input type="number" id="material_keep_common" min="0"></label>
+      <label class="field">保留罕见锻造石<input type="number" id="material_keep_uncommon" min="0"></label>
+      <label class="field">保留稀有锻造石<input type="number" id="material_keep_rare" min="0"></label>
+      <label class="field">换装最小战力提升<input type="number" id="equip_min_gain" min="0"></label>
+      <label class="field">智能换装容差（%）<input type="number" id="equip_power_tolerance_pct" step="0.01" min="0"></label>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">定时与其它</div>
+    <div class="field-grid">
+      <label class="field">公会升级检查间隔（秒）<input type="number" id="guild_upgrade_interval_seconds" min="10"></label>
+      <label class="field">邮箱检查间隔（秒）<input type="number" id="mail_check_interval_seconds" min="30"></label>
+      <label class="field">博物馆预留展品数<input type="number" id="museum_reserve_orders" min="0"></label>
+    </div>
+    <div class="footnote">规则保存在 %LOCALAPPDATA%\\MiniLegendsIdleAssistant\\config\\rules.json；修改后立即写入。</div>
+  </div>
+</section>
+<!-- ============ 背包与装备 ============ -->
+<section class="page" id="page-gear" hidden>
+  <div class="page-heading">
+    <div><h1>背包与仓库</h1><p>当前穿戴、可替换装备、背包与仓库存货一览。</p></div>
+    <div class="heading-actions">
+      <button class="btn" onclick="act('equip')">立即换装</button>
+      <button class="btn" onclick="act('salvage')">立即分解</button>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">背包物品 <small id="bagcount"></small></div>
     <div class="grid" id="bag"></div>
   </div>
-</div>
-<div>
-  <div class="card">
-    <h2>自动化</h2>
-    <div class="row">
-      <label class="sw"><input type="checkbox" id="auto_equip"> 自动换装</label>
-      <label class="sw"><input type="checkbox" id="auto_stage"> 推图/回退</label>
-      <label class="sw"><input type="checkbox" id="auto_enter"> 自动进世界</label>
-      <label class="sw"><input type="checkbox" id="auto_start_game"> 自动启游戏</label>
-      <label class="sw"><input type="checkbox" id="respect_loot_filter"> 遵守游戏筛选</label>
-    </div>
-    <div class="row">
-      <button id="btn-gold" class="warn" onclick="toggleGoldMode()">💰 刷金币优先</button>
-      <span class="hint" id="gold-hint"></span>
-    </div>
-    <div class="row">
-      <label class="sw">分解上限
-        <select id="rarity_cap">
-          <option>Common</option><option>Uncommon</option><option>Rare</option>
-          <option>Epic</option><option>Legendary</option><option>Excellent</option></select></label>
-      <label class="sw">保留
-        <select id="keep_rarity">
-          <option>Epic</option><option>Legendary</option><option>Excellent</option></select></label>
-    </div>
-    <div class="row">
-      <label class="sw">占用阈值 <input type="number" id="occupancy_threshold" step="0.05" min="0" max="1"></label>
-      <label class="sw">每批 <input type="number" id="batch_size" min="1" max="50"></label>
-      <label class="sw">阵亡 <input type="number" id="defeat_back_after" min="1" max="20"></label>
-    </div>
-    <div class="row">
-      <label class="sw">触发
-        <select id="trigger"><option value="occupancy">占用率</option>
-        <option value="bag_full">背包满</option><option value="always">始终</option></select></label>
-      <button class="p" onclick="act('save')">保存规则</button>
-    </div>
-    <div class="row">
-      <button id="btn-pause" onclick="act('pause')">暂停自动化</button>
-      <button onclick="act('resume')">继续</button>
-      <button onclick="act('stop')">退出助手</button>
-      <button class="p" onclick="act('salvage')">立即分解</button>
-      <button onclick="act('enter')">进入世界</button>
-      <button onclick="act('start_game')">启动游戏</button>
-      <button onclick="act('equip')">立即换装</button>
-    </div>
-    <div class="row">
-      <label class="sw">切关卡 <input type="number" id="set_stage" min="1" placeholder="关卡号"></label>
-      <button onclick="act('set_stage')">切换</button>
-      <button onclick="act('lock_stage')">锁定</button>
-      <button onclick="act('unlock')">解锁</button>
-    </div>
-    <div class="hint" id="rules-hint"></div>
+  <div class="panel">
+    <div class="panel-title">仓库物品 <small id="storagecount"></small></div>
+    <div class="grid" id="storage"></div>
   </div>
-  <div class="card">
-    <h2>事件日志</h2>
-    <div class="log" id="log"></div>
+</section>
+<!-- ============ 博物馆 · 狩猎 ============ -->
+<section class="page" id="page-museum" hidden>
+  <div class="page-heading">
+    <div><h1>博物馆 · 狩猎图鉴</h1><p>自动点亮展品与自动狩猎选关信息。</p></div>
+    <div class="heading-actions">
+      <button class="btn" onclick="saveRules()">保存规则</button>
+    </div>
   </div>
-  <div class="card">
-    <h2>遇到问题？</h2>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
+    <div class="panel"><div class="panel-title">博物馆</div><div id="museum"></div></div>
+    <div class="panel">
+      <div class="panel-title">自动狩猎 <small>图鉴升阶加成</small></div>
+      <div id="hunt"></div>
+    </div>
+  </div>
+</section>
+<!-- ============ 日志 ============ -->
+<section class="page" id="page-logs" hidden>
+  <div class="page-heading">
+    <div><h1>事件日志</h1><p>最近 400 条运行事件，自动滚动到最新。</p></div>
+    <div class="heading-actions">
+      <input class="search" id="log-filter" placeholder="过滤关键词，如 狩猎 / 飞升 / 分解 / 失败">
+    </div>
+  </div>
+  <div class="panel" style="padding:10px"><div class="log" id="log"></div></div>
+</section>
+<!-- ============ 反馈 ============ -->
+<section class="page" id="page-about" hidden>
+  <div class="page-heading"><div><h1>遇到问题？</h1><p>加群时请附上下面这些信息，方便快速定位。</p></div></div>
+  <div class="panel">
     <div class="kv"><span>反馈 QQ 群</span><span class="pick">1140287927</span></div>
-    <div class="hint">
-      加群后请附上：助手版本、游戏版本（顶部状态栏）、你想做什么、实际发生了什么，
-      以及 <code>%LOCALAPPDATA%\\MiniLegendsIdleAssistant\\data\\runtime\\assistant.log</code> 最后 20 行。
-    </div>
+    <div class="kv"><span>运行日志</span><span class="pick">%LOCALAPPDATA%\\MiniLegendsIdleAssistant\\data\\runtime\\assistant.log</span></div>
+    <div class="kv"><span>配置文件</span><span class="pick">%LOCALAPPDATA%\\MiniLegendsIdleAssistant\\config\\rules.json</span></div>
+    <div class="footnote">请附上：助手版本、游戏版本、你想做什么、实际发生了什么，以及 assistant.log 最后 20 行。</div>
   </div>
-</div>
+</section>
 </main>
 <script>
-const RAR=['Common','Uncommon','Rare','Epic','Legendary','Excellent'];
 const RI={Common:0,Uncommon:1,Rare:2,Epic:3,Legendary:4,Excellent:5};
-let rules={}, lastLog='';
-async function api(p,o){const r=await fetch(p,o);try{return await r.json()}catch(e){return{}}}
-async function act(a){
-  const body={action:a,rules:rules};
-  if(a==='set_stage') body.stage=parseInt(document.getElementById('set_stage').value||'0');
-  if(a==='lock_stage') body.stage=parseInt(document.getElementById('set_stage').value||'0');
-  // reflect the click immediately, don't wait for the next poll
-  if(a==='pause') setPaused(true);
-  if(a==='resume') setPaused(false);
-  const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(res&&res.message) document.getElementById('rules-hint').textContent=res.message;
+let rules={}, lastLog='', lastState={}, uiPaused=false;
+function togglePause(){ act(uiPaused?'resume':'pause'); }
+const recent={};
+function touch(k){recent[k]=Date.now()+2500;}
+function isRecent(k){return (recent[k]||0)>Date.now();}
+async function api(p,o){try{const r=await fetch(p,o);return await r.json()}catch(e){return{}}}
+function hint(t){const e=document.getElementById('rules-hint');if(e)e.textContent=t||'';}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function showTab(name){
+  const btn=document.querySelector('.tab[data-tab="'+name+'"]'); if(!btn) return;
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===btn));
+  document.querySelectorAll('.page').forEach(p=>{p.hidden=(p.id!=='page-'+name);});
+}
+function switchTabs(){
+  document.querySelectorAll('.tab').forEach(b=>{
+    b.onclick=()=>{
+      showTab(b.dataset.tab);
+      try{history.replaceState(null,'','#'+b.dataset.tab);}catch(e){}
+    };
+  });
+  const h=(location.hash||'').replace('#','');
+  if(h) showTab(h);
+}
+function buildSwitchCards(){
+  const defs=[
+    ['auto_stage','自动推图 / 回退','自动推进关卡，连续阵亡自动回退挂机'],
+    ['auto_equip','自动换装（背包）','背包里有更强装备自动换上'],
+    ['auto_equip_storage','自动换装（仓库）','仓库里更强装备自动取出换上'],
+    ['equip_smart','智能换装','战力不降但实战更强也换'],
+    ['auto_ascend','自动飞升','满级且材料够了自动回城飞升'],
+    ['auto_hunt','自动狩猎','冷却挂机时去图鉴物种升阶关卡刷怪'],
+    ['auto_difficulty','自动切换难度','当前难度通关 107 且更高难度解锁时自动切换'],
+    ['auto_xp_bench','自动经验关重测','等级/战力变化后自动实测最优经验关'],
+    ['auto_sell','自动出售装备','按出售档位把装备卖给商店'],
+    ['auto_clean_storage','自动清理仓库旧装备','占用高时把仓库低稀有度旧装备取出卖给商店'],
+    ['auto_sell_excess_materials','出售多余锻造石','背包快满时卖掉超保留量的锻造石'],
+    ['auto_guild_claim','公会契约自动领取','完成契约后自动领取并解封印验证'],
+    ['auto_guild_task','公会任务自动前往','公会指定关卡击杀任务自动去做'],
+    ['auto_guild_upgrade','公会能力自动升级','用公会代币自动点满能力升级'],
+    ['auto_mail_claim','邮箱定时领取','定期刷新邮箱并领取未领附件'],
+    ['auto_museum','自动博物馆点亮','自动捐赠可点亮展品'],
+    ['auto_museum_upgrade','博物馆自动强化','花资源强化到门槛再点亮（默认关）'],
+    ['respect_loot_filter','遵守游戏筛选','只分解游戏筛选设为分解的物品'],
+    ['auto_enter','自动进入世界','角色大厅自动点进入世界'],
+    ['auto_start_game','自动启动游戏','助手启动时游戏没开就通过 Steam 启动'],
+  ];
+  const box=document.getElementById('switch-grid');
+  box.innerHTML=defs.map(([k,t,d])=>{
+    return '<label class="switch-card"><input type="checkbox" id="sw-'+k+'" data-rule="'+k+'"><span><strong>'+esc(t)+'</strong><small>'+esc(d)+'</small></span></label>';
+  }).join('');
+  box.querySelectorAll('input[data-rule]').forEach(el=>{
+    el.onchange=()=>{const k=el.dataset.rule;rules[k]=el.checked;touch(k);saveRules(true);};
+  });
+}
+function bindField(id,key,kind){
+  const el=document.getElementById(id); if(!el) return;
+  el.onchange=()=>{
+    let v=el.value;
+    if(kind==='int') v=parseInt(v||'0',10)||0;
+    else if(kind==='float') v=parseFloat(v||'0')||0;
+    rules[key]=v; touch(key); saveRules(true);
+  };
+}
+function bindAllFields(){
+  bindField('lock_stage','lock_stage','int');
+  bindField('xp_farm_stage','xp_farm_stage','int');
+  bindField('gold_farm_stage','gold_farm_stage','int');
+  bindField('defeat_back_after','defeat_back_after','int');
+  bindField('push_retry_minutes','push_retry_minutes','float');
+  bindField('push_retry_power_gain','push_retry_power_gain','float');
+  bindField('push_stall_minutes','push_stall_minutes','float');
+  bindField('xp_bench_seconds','xp_bench_seconds','int');
+  bindField('gold_bench_seconds','gold_bench_seconds','int');
+  for(const k of ['rarity_cap','keep_rarity','trigger','sell_rarity']){bindField(k,k,'str');}
+  for(const [k,kind] of [['occupancy_threshold','float'],['batch_size','int'],['sell_interval_seconds','float'],
+    ['material_keep_common','int'],['material_keep_uncommon','int'],['material_keep_rare','int'],
+    ['equip_min_gain','float'],['equip_power_tolerance_pct','float'],
+    ['guild_upgrade_interval_seconds','float'],['mail_check_interval_seconds','float'],
+    ['museum_reserve_orders','int']]) bindField(k,k,kind);
+}
+async function saveRules(silent){
+  const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'save',rules:rules})});
+  if(!silent){ hint(res&&res.message?res.message:'规则已保存'); }
+  else if(res&&res.message){ hint('已保存'); setTimeout(()=>{const e=document.getElementById('rules-hint');if(e&&e.textContent==='已保存')e.textContent='';},1600); }
   refresh();
 }
-function setPaused(p){
-  const pb=document.getElementById('btn-pause');
-  if(pb){ pb.textContent = p?'▶ 继续挂机':'⏸ 暂停自动化'; pb.className = p?'ok':'p'; }
-  const b=document.getElementById('b-auto');
-  if(b){ b.className='badge '+(p?'wait':'on'); b.textContent = p?'已暂停':'自动化运行中'; }
+async function act(a,extra){
+  const body=Object.assign({action:a,rules:rules},extra||{});
+  if(a==='pause'){ uiPaused=true; setPaused(true); }
+  if(a==='resume'){ uiPaused=false; setPaused(false); }
+  const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(res&&res.message) hint(res.message);
+  refresh();
+}
+function lockCurrent(){
+  const cur=(lastState.stage||{}).current||0;
+  if(cur>0) act('lock_stage',{stage:cur}); else hint('当前没有关卡');
+}
+function toggleRule(k){
+  rules[k]=!rules[k]; touch(k);
+  const sw=document.getElementById('sw-'+k); if(sw) sw.checked=!!rules[k];
+  saveRules(true);
 }
 async function toggleGoldMode(){
   const on=!(rules.gold_priority);
   const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'gold_priority',enabled:on})});
-  if(res&&res.message) document.getElementById('rules-hint').textContent=res.message;
+  if(res&&res.message) hint(res.message);
   refresh();
 }
-function badge(id,cls,txt){const e=document.getElementById(id);e.className='badge '+cls;e.textContent=txt;}
+function setPaused(p){
+  const pb=document.getElementById('btn-pause');
+  if(pb){pb.textContent=p?'▶ 继续挂机':'⏸ 暂停自动化';pb.className='btn '+(p?'ok':'primary');}
+  const m=document.getElementById('monitor');
+  if(m){m.textContent=p?'● 已暂停':'● 运行中';m.className=p?'paused':'';}
+}
+function pill(id,cls,txt){const e=document.getElementById(id);if(e){e.className='pill '+cls;e.textContent=txt;}}
+const KIND_ICON={weapon:'⚔️',helmet:'🪖',chest:'🛡️',pants:'👖',boots:'🥾',earring:'💠',ring:'💍',necklace:'📿',gloves:'🧤',shoulder:'🎽',wings:'🪽',offhand:'🛡️',material:'📦'};
+function itemIcon(it){
+  const k=String(it.kind||'').replace(/_[0-9]+$/,'');
+  if(k==='material'){
+    const n=String(it.name_cn||it.name||'');
+    if(n.indexOf('锻造石')>=0||n.indexOf('重铸石')>=0) return '🔨';
+    if(n.indexOf('宝石')>=0) return '💎';
+    if(n.indexOf('飞升')>=0) return '🔮';
+    if(n.indexOf('石')>=0||n.indexOf('核心')>=0) return '🪨';
+    return '📦';
+  }
+  return KIND_ICON[k]||'❔';
+}
+let TILES={}, MTILES={};
+function tileStyle(it){
+  const tpl=String(it.template||'');
+  if(!tpl) return '';
+  if(tpl in TILES){
+    const idx=Number(TILES[tpl])||0;
+    const page=Math.floor(idx/64), r=idx%64, col=r%8, row=Math.floor(r/8);
+    return "background-image:url('/assets/panel_icons/page_"+page+".webp');background-position:-"+(col*34)+"px -"+(row*34)+"px";
+  }
+  if(tpl in MTILES){
+    const idx=Number(MTILES[tpl])||0;
+    const col=idx%8, row=Math.floor(idx/8);
+    return "background-image:url('/assets/panel_icons/material_sheet.webp');background-position:-"+(col*34)+"px -"+(row*34)+"px;background-size:272px 102px";
+  }
+  return '';
+}
+function matStyle(it){
+  const ri=RI[it.rarity]||0;
+  const col=ri%3, row=Math.floor(ri/3);
+  return "background-image:url('/assets/panel_icons/material_rarity.webp');background-position:-"+(col*34)+"px -"+(row*34)+"px;background-size:102px 68px";
+}
+function slotHtml(it,withLv){
+  const ri=RI[it.rarity]||0;
+  const nm=it.name_cn||it.name||it.kind_cn||it.id;
+  const lv=withLv&&it.item_level?('Lv'+it.item_level+' '):'';
+  const sub=[it.kind_cn||'',it.rarity_cn||''].filter(Boolean).join(' · ');
+  const tip=esc((it.id||'')+' '+(nm||'')+' '+(it.template||''));
+  const k=String(it.kind||'').replace(/_[0-9]+$/,'');
+  let ts=tileStyle(it);
+  if(!ts && k==='material') ts=matStyle(it);
+  const ic=ts?('<i class="tile" style="'+ts+'"></i>'):itemIcon(it);
+  return '<div class="slot r'+ri+'" title="'+tip+'"><div class="icon">'+ic+'</div><div class="nm">'+esc(nm)+'</div><div class="id">'+esc(lv+sub)+'</div></div>';
+}
+Promise.all([
+  fetch('/assets/panel_icons/tiles.json').then(r=>r.json()).catch(()=>({})),
+  fetch('/assets/panel_icons/material_tiles.json').then(r=>r.json()).catch(()=>({}))
+]).then(([a,b])=>{TILES=a||{};MTILES=b||{};lastLog='';refresh();});
+function gearRows(gear){
+  return (gear||[]).map(r=>{
+    const c=r.candidate||{};
+    const cur=r.equipped_id?(r.equipped_name||r.equipped_id):'（空槽）';
+    const cand=c.id?((c.name_cn||c.name||c.id)+' · '+(c.rarity_cn||c.rarity||'')):'已是最优';
+    return '<tr><td>'+esc(r.kind_cn||r.kind)+'</td><td title="'+esc(r.equipped_id||'')+'">'+esc(cur)+'</td><td>'+Math.round(r.equipped_power||0)+'</td>'+
+      '<td title="'+esc(c.id||'')+'">'+esc(cand)+'</td><td>'+(c.id?Math.round(c.power):'—')+'</td><td>'+(c.id?'+'+Math.round(r.gain):'—')+'</td></tr>';
+  }).join('');
+}
 async function refresh(){
   const d=await api('/api/state');
-  rules=d.rules||{};
+  lastState=d;
+  const nr=d.rules||{};
+  for(const k in nr){ if(!isRecent(k)) rules[k]=nr[k]; else if(!(k in rules)) rules[k]=nr[k]; }
   const st=d.status||{}, stage=d.stage||{};
-  badge('b-game', d.game_running?'on':'off', d.game_running?'游戏运行中':'游戏未运行');
-  badge('b-link', d.connected?'on':'wait', d.connected?'bridge 已连接':'bridge 未连接');
-  badge('b-auto', d.paused?'wait':(d.automation?'on':'off'), d.paused?'已暂停':(d.automation?'自动化运行中':'自动化已暂停'));
-  setPaused(!!d.paused);
-  badge('b-stage','wait','关卡 '+ (stage.current||'-')+' / 已通 '+(stage.highest_cleared||'-'));
+  pill('b-game', d.game_running?'on':'off', d.game_running?'游戏运行中':'游戏未运行');
+  pill('b-link', d.connected?'on':'wait', d.connected?'bridge 已连接':'bridge 未连接');
+  pill('b-auto', d.paused?'wait':(d.automation?'on':'off'), d.paused?'已暂停':(d.automation?'自动化运行中':'自动化已暂停'));
+  uiPaused=!!d.paused;
+  setPaused(uiPaused);
+  pill('b-stage','wait','关卡 '+(stage.current||'-')+' / 已通 '+(stage.highest_cleared!=null?stage.highest_cleared:'-'));
   const occ=(st.occupancy||0)*100;
-  badge('b-occ', occ>= (rules.occupancy_threshold||0.8)*100?'bad':'on','占用 '+occ.toFixed(1)+'%');
-  document.getElementById('occbar').style.width=Math.min(100,occ)+'%';
+  pill('b-occ', occ>=(rules.occupancy_threshold||0.8)*100?'bad':'on','占用 '+occ.toFixed(1)+'%');
+  pill('b-gold','wait','金币 '+(st.gold?Number(st.gold).toLocaleString():'-'));
+  const oc=document.getElementById('occbar'); if(oc) oc.style.width=Math.min(100,occ)+'%';
+  const ot=document.getElementById('occ-text'); if(ot) ot.textContent='背包 '+(st.bag_used||0)+'/'+(st.bag_cap||0)+' · 仓库 '+(st.storage_used||0)+'/'+(st.storage_cap||0);
   const mat=d.materials||{};
-  document.getElementById('stats').innerHTML=
-    [['背包',(st.bag_used||0)+'/'+(st.bag_cap||0)],['仓库',(st.storage_used||0)+'/'+(st.storage_cap||0)],
-     ['金币',st.gold||0],['实例',st.instances||0],
-     ['锻造石',Object.entries(mat).map(([k,v])=>({common:'普通',uncommon:'优秀',rare:'稀有',epic:'史诗',legendary:'传说'}[k.replace('upgrade_stone_','').toLowerCase()]||k.replace('upgrade_stone_',''))+' '+v).join(' / ')||'-'],
-     ['等级', (st.level||'—')],
-     ['战力', st.power?Math.round(st.power):'—']]
-    .map(([k,v])=>'<div class="kv"><span>'+k+'</span><span>'+v+'</span></div>').join('');
-  document.getElementById('gear').innerHTML=(d.gear||[]).map(r=>{
-    const c=r.candidate||{};
-    const cur=r.equipped_id?((r.equipped_name||r.equipped_id)):'（空槽）';
-    const cand=c.id?((c.name_cn||c.name||c.id)+' · '+(c.rarity_cn||c.rarity||'')):'已是最优';
-    return '<tr><td>'+(r.kind_cn||r.kind)+'</td><td title="'+(r.equipped_id||'')+'">'+cur+'</td><td>'+Math.round(r.equipped_power||0)+'</td>'+
-      '<td title="'+(c.id||'')+'">'+cand+'</td><td>'+(c.id?Math.round(c.power):'—')+'</td>'+
-      '<td>'+(c.id?'+'+Math.round(r.gain):'—')+'</td></tr>'}).join('');
+  const stoneNames={common:'普通',uncommon:'罕见',rare:'稀有',epic:'史诗',legendary:'传奇'};
+  const matTxt=['common','uncommon','rare','epic','legendary'].filter(r=>mat['upgrade_stone_'+r]!=null).map(r=>stoneNames[r]+' '+mat['upgrade_stone_'+r]).join(' / ')||'—';
+  const liveN=(d.bag||[]).length+(d.storage||[]).length+((d.gear||[]).filter(r=>r.equipped_id).length);
+  const up=Math.floor((d.uptime||0)/60);
+  document.getElementById('metrics').innerHTML=[
+    ['角色等级',(st.level||'—'),'满级 80 可飞升'],
+    ['总战力',st.power?Math.round(st.power).toLocaleString():'—','自动换装保护'],
+    ['金币',st.gold?Number(st.gold).toLocaleString():'—','出售与关卡收益'],
+    ['背包',(st.bag_used||0)+'/'+(st.bag_cap||0),'容量'],
+    ['仓库',(st.storage_used||0)+'/'+(st.storage_cap||0),'容量'],
+    ['占用率',occ.toFixed(1)+'%','阈值 '+Math.round((rules.occupancy_threshold||0.8)*100)+'%'],
+    ['当前关卡',stage.current||'—','最高已通 '+(stage.highest_cleared!=null?stage.highest_cleared:'—')],
+    ['运行时长',up>=60?Math.floor(up/60)+' 时 '+(up%60)+' 分':up+' 分','本次会话'],
+  ].map(([k,v,s])=>'<div class="metric"><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong><small>'+esc(s)+'</small></div>').join('');
+  document.getElementById('stats').innerHTML=[['锻造石',matTxt],['物品总数',liveN]].map(([k,v])=>'<div class="kv"><span>'+k+'</span><span>'+esc(v)+'</span></div>').join('');
+  const gh=gearRows(d.gear);
+  const gov=document.getElementById('gear-ov'); if(gov) gov.innerHTML=gh;
+  const gfu=document.getElementById('gear-full'); if(gfu) gfu.innerHTML=gh;
+  const items=d.bag||[];
+  document.getElementById('bagcount').textContent=items.length+' 件';
+  document.getElementById('bag').innerHTML=items.map(it=>slotHtml(it,false)).join('');
+  const store=d.storage||[];
+  const scEl=document.getElementById('storagecount'); if(scEl) scEl.textContent=store.length+' 件';
+  const stEl=document.getElementById('storage');
+  if(stEl) stEl.innerHTML=store.map(it=>slotHtml(it,true)).join('');
   const mz=d.museum||{};
   const mzTotal=mz.total||0, mzDone=mz.done||0;
   const mzPct=mzTotal?((mzDone/mzTotal)*100).toFixed(1):'0.0';
   const mzFeasible=(mz.feasible||[]);
-  document.getElementById('museum').innerHTML=
+  const muse=document.getElementById('museum');
+  if(muse) muse.innerHTML=
     '<div class="kv"><span>展品总数</span><span>'+mzTotal+'</span></div>'+
     '<div class="kv"><span>已点亮</span><span>'+mzDone+'（'+mzPct+'%）</span></div>'+
     '<div class="kv"><span>现在能点亮</span><span>'+mzFeasible.length+'</span></div>'+
     '<div class="kv"><span>卡强化等级</span><span>'+(mz.blocked_by_upgrade||0)+'</span></div>'+
-    '<div class="kv"><span>可点亮展品</span><span>'+(mzFeasible.slice(0,3).map(f=>f.name||f.id).join('、')||'—')+'</span></div>';
-  const items=d.bag||[];
-  document.getElementById('bagcount').textContent=items.length+' 件';
-  document.getElementById('bag').innerHTML=items.map(it=>{
-    const ri=RI[it.rarity]||0;
-    const nm=it.name_cn||it.name||it.kind_cn||it.id;
-    const sub=[it.kind_cn||'',it.rarity_cn||''].filter(Boolean).join(' · ');
-    return '<div class="slot r'+ri+'" title="'+(it.id||'')+'"><div class="nm">'+nm+'</div><div class="id">'+sub+'</div></div>';
-  }).join('');
+    '<div class="kv"><span>可点亮展品</span><span>'+esc(mzFeasible.slice(0,3).map(f=>f.name_cn||f.name||f.id).join('、')||'—')+'</span></div>';
+  const h=d.hunt||{};
+  const hh=document.getElementById('hunt');
+  if(hh) hh.innerHTML=
+    '<div class="kv"><span>当前目标物种</span><span title="'+esc(h.target||'')+'">'+esc(h.target_name||h.target||'—')+'</span></div>'+
+    '<div class="kv"><span>离升阶还差</span><span>'+(h.remaining!=null?h.remaining:'—')+' 只</span></div>'+
+    '<div class="kv"><span>前往关卡</span><span>'+(h.stage||'—')+'</span></div>'+
+    '<div class="kv"><span>自动狩猎</span><span>'+(rules.auto_hunt?'开启':'关闭')+'</span></div>'+
+    '<div class="footnote">图鉴按物种累计击杀数升阶，提供伤害/生命/防御/金币/掉落/经验等永久加成。</div>';
   const ev=d.events||[];
-  const txt=ev.join('\\n');
-  if(txt!==lastLog){lastLog=txt;const l=document.getElementById('log');l.textContent=txt;l.scrollTop=l.scrollHeight;}
-  for(const k of ['auto_equip','auto_stage','auto_enter','auto_start_game','respect_loot_filter']){
-    const e=document.getElementById(k); if(e) e.checked=!!rules[k];
+  const filt=(document.getElementById('log-filter')||{}).value||'';
+  const shown=filt?ev.filter(l=>l.indexOf(filt)>=0):ev;
+  const txt=shown.join('\\n');
+  if(txt!==lastLog){
+    lastLog=txt;
+    const l=document.getElementById('log');
+    if(l){l.innerHTML=shown.map(line=>{
+      let cls='';
+      if(/失败|错误|locked|异常/.test(line)) cls='tag-fail';
+      else if(/自动狩猎|狩猎/.test(line)) cls='tag-hunt';
+      else if(/完成|已领取|已保存|成功/.test(line)) cls='tag-ok';
+      return '<div class="'+cls+'">'+esc(line)+'</div>';
+    }).join(''); l.scrollTop=l.scrollHeight;}
   }
-  const gb=document.getElementById('btn-gold'), gh=document.getElementById('gold-hint');
-  if(gb){ const on=!!rules.gold_priority; gb.textContent=on?'💰 刷金币优先：已开启':'💰 刷金币优先：关闭'; gb.className=on?'ok':'warn'; }
-  if(gh){ gh.textContent=!!rules.gold_priority ? ('最优金币关：'+(rules.gold_farm_stage?rules.gold_farm_stage:'实测中…')) : ''; }
-  for(const k of ['rarity_cap','keep_rarity','trigger','occupancy_threshold','batch_size','defeat_back_after']){
-    const e=document.getElementById(k); if(e&&document.activeElement!==e) e.value=rules[k];
+  // sync switches & fields
+  document.querySelectorAll('input[data-rule]').forEach(el=>{
+    const k=el.dataset.rule;
+    if(!isRecent(k)) el.checked=!!rules[k];
+  });
+  for(const k of ['rarity_cap','keep_rarity','trigger','sell_rarity']){
+    const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=rules[k];
   }
+  for(const k of ['lock_stage','xp_farm_stage','gold_farm_stage','defeat_back_after','push_retry_minutes','push_retry_power_gain','push_stall_minutes','xp_bench_seconds','gold_bench_seconds','occupancy_threshold','batch_size','sell_interval_seconds','material_keep_common','material_keep_uncommon','material_keep_rare','equip_min_gain','equip_power_tolerance_pct','guild_upgrade_interval_seconds','mail_check_interval_seconds','museum_reserve_orders']){
+    const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=(rules[k]==null?'':rules[k]);
+  }
+  const ch=document.getElementById('chip-hunt'); if(ch) ch.classList.toggle('on',!!rules.auto_hunt);
+  const cg=document.getElementById('chip-gold'); if(cg){const on=!!rules.gold_priority;cg.classList.toggle('on',on);cg.textContent=on?'💰 刷金币优先：开启':'💰 刷金币优先';}
+  const cm=document.getElementById('chip-museum'); if(cm) cm.classList.toggle('on',!!rules.auto_museum);
+  const lh=document.getElementById('lock-hint'); if(lh) lh.textContent=rules.lock_stage?('已锁定关卡 '+rules.lock_stage):(rules.xp_farm_stage?('经验挂机关 '+rules.xp_farm_stage):'');
+  const lf=document.getElementById('log-filter'); if(lf&&!lf.oninput) lf.oninput=()=>{lastLog='';refresh();};
   document.getElementById('clock').textContent=new Date().toLocaleTimeString();
 }
+switchTabs(); buildSwitchCards(); bindAllFields();
 setInterval(refresh,1000); refresh();
-</script></body></html>
-"""
+</script></body></html>"""
 
 
 class PanelHandler(BaseHTTPRequestHandler):
@@ -2913,6 +5114,18 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state":
             self._json(panel_state())
+            return
+        if self.path.startswith("/assets/panel_icons/"):
+            name = os.path.basename(self.path)
+            if name in ("tiles.json", "material_tiles.json", "page_0.webp", "page_1.webp",
+                        "page_2.webp", "page_3.webp", "page_4.webp",
+                        "material_sheet.webp", "material_rarity.webp"):
+                path = panel_icons_dir() / name
+                if path.is_file():
+                    ctype = "application/json; charset=utf-8" if name.endswith(".json") else "image/webp"
+                    self._send(200, path.read_bytes(), ctype)
+                    return
+            self._json({"error": "not found"}, 404)
             return
         self._json({"error": "not found"}, 404)
 
@@ -2951,11 +5164,13 @@ def panel_state() -> dict[str, Any]:
         "automation": STATE.get("automation", True),
         "restarts": STATE.get("restarts", 0),
         "status": status,
-        "materials": status.get("materials") or {},
+        "materials": STATE.get("materials") or status.get("materials") or {},
         "gear": STATE.get("gear") or [],
         "museum": STATE.get("museum") or {},
         "stage": STATE.get("stage") or {},
         "bag": STATE.get("bag") or [],
+        "storage": STATE.get("storage") or [],
+        "hunt": STATE.get("hunt") or {},
         "events": STATE.get("events") or [],
         "last_error": STATE.get("last_error", ""),
         "uptime": int(time.time() - STATE.get("started_at", time.time())),
@@ -2990,10 +5205,16 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
                     "gold_farm_stage": int(rules.get("gold_farm_stage") or 0)}
         if action in ("pause", "resume"):
             paused = action == "pause"
+            if paused and CURRENT_AUTO is not None:
+                try:
+                    CURRENT_AUTO.abort_bench_processes("已暂停自动化")
+                except Exception:
+                    pass
             res = bridge.call("control", paused=paused)
             if paused:
                 bridge.call("home")          # stop the auto combat as well
             mark_user_paused(paused)         # 防止经验重测子进程结束后擅自恢复
+            STATE["paused"] = paused         # 面板立刻反映状态，不用等下一轮 tick
             log_line("已暂停自动化" if paused else "已继续自动化")
             return res
         if action == "stop":
@@ -3020,9 +5241,38 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
             picks = gear_suggestions(gear.get("gear", []), float(rules.get("equip_min_gain", 0.0)))
             done = []
             for pick in picks:
-                res = bridge.call("equip", index=pick["index"], kind=pick["kind"])
-                done.append({"kind": pick["kind"], "ok": res.get("ok"), "error": res.get("error")})
-                if res.get("ok"):
+                bag = bridge.call("bag").get("items") or []
+                slot = next((int(x["slot"]) for x in bag
+                             if str(x.get("id")) == str(pick.get("id"))), None)
+                if slot is None:
+                    done.append({"kind": pick["kind"], "ok": False, "error": "新装备不在背包"})
+                    continue
+                ok = False
+                try:
+                    res = bridge.call("equip", index=slot, kind=pick["kind"])
+                    time.sleep(0.8)
+                    eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+                    ok = str(eq.get(pick["kind"], "")) == str(pick.get("id"))
+                    err = res.get("error")
+                except BridgeError as exc:
+                    err = str(exc)
+                if not ok:
+                    # 旧装备是 Steam 在线锁时，用背包界面自己的装备方法
+                    try:
+                        hits = bridge.call("tree", pattern="", depth=16).get("hits", [])
+                        hud = next((str(h.get("path") or "") for h in hits
+                                    if str(h.get("script") or "").endswith("inventory_hud.gd")), "")
+                        if hud:
+                            bridge.call("callnode", path=hud, method="_equip_inventory",
+                                        args=[slot, pick["kind"]])
+                            time.sleep(0.8)
+                            eq = bridge.call("node", path="/root/HeroState",
+                                             prop="equipment").get("value") or {}
+                            ok = str(eq.get(pick["kind"], "")) == str(pick.get("id"))
+                    except BridgeError:
+                        pass
+                done.append({"kind": pick["kind"], "ok": ok, "error": None if ok else err})
+                if ok:
                     log_line(f"手动换装 {pick['kind']} -> {pick['id']} (+{pick['gain']:.0f})")
             return {"ok": True, "equipped": done}
         if action == "set_stage":
@@ -3074,19 +5324,18 @@ def find_pack_tool() -> Path | None:
 
 
 def bridge_installed() -> bool:
-    """True when the shipped pck already carries our autoload entry."""
-    marker = b"autoload/LiveSyncBridge"
+    """True when the shipped pck already carries our autoload entry.
+
+    注入后的 pck 文件表（开头约 0.6MB）里会有 live_sync_bridge.gd 条目，
+    官方原版没有；只读开头 8MB，避免每次扫描整个 768MB 资源包。
+    """
+    markers = (b"live_sync_bridge.gd", b"autoload/LiveSyncBridge")
     try:
         with open(pck_path(), "rb") as handle:
-            while True:
-                chunk = handle.read(8 * 1024 * 1024)
-                if not chunk:
-                    return False
-                if marker in chunk:
-                    return True
+            head = handle.read(8 * 1024 * 1024)
+            return any(m in head for m in markers)
     except OSError:
         return False
-    return False
 
 
 def ensure_bridge() -> bool:
@@ -3100,9 +5349,9 @@ def ensure_bridge() -> bool:
     log_line("检测到游戏资源包未注入，正在安装 bridge…")
     tool = find_pack_tool()
     if tool is not None:
-        result = subprocess.run([str(tool)], capture_output=True, text=True)
+        result = _run_hidden([str(tool)], capture_output=True, text=True)
     elif not getattr(sys, "frozen", False):
-        result = subprocess.run([sys.executable, str(PATCH_SCRIPT)], capture_output=True, text=True)
+        result = _run_hidden([sys.executable, str(PATCH_SCRIPT)], capture_output=True, text=True)
     else:
         log_line("找不到 MLIPackTool.exe，无法自动注入")
         return False
@@ -3186,7 +5435,9 @@ def cmd_launcher(args: argparse.Namespace) -> int:
     log_line(f"面板地址：{url}")
 
     stop = threading.Event()
+    global CURRENT_AUTO
     auto = Automation(rules)
+    CURRENT_AUTO = auto
     interval = float(rules.get("interval_seconds", 5))
     threading.Thread(target=automation_loop, args=(auto, stop, interval), daemon=True).start()
 
@@ -3361,12 +5612,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     thread.start()
     url = f"http://127.0.0.1:{port}/"
     log_line(f"实时面板：{url}")
-    try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+    if rules.get("auto_open_panel", False):
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     stop = threading.Event()
+    global CURRENT_AUTO
     auto = Automation(rules)
+    CURRENT_AUTO = auto
     interval = float(rules.get("interval_seconds", 5))
     log_line("挂机模式启动（Ctrl+C 结束）")
     try:
@@ -3441,9 +5695,9 @@ def cmd_install(args: argparse.Namespace) -> int:
     if backup.stat().st_size == pck.stat().st_size:
         print("提示：当前 pck 与备份大小相同，可能已经是原版。")
     if getattr(sys, "frozen", False) and PACK_TOOL.exists():
-        result = subprocess.run([str(PACK_TOOL)], capture_output=True, text=True)
+        result = _run_hidden([str(PACK_TOOL)], capture_output=True, text=True)
     else:
-        result = subprocess.run([sys.executable, str(PATCH_SCRIPT)], capture_output=True, text=True)
+        result = _run_hidden([sys.executable, str(PATCH_SCRIPT)], capture_output=True, text=True)
     print(result.stdout[-2000:])
     if result.returncode != 0:
         print(result.stderr[-2000:])
@@ -3459,7 +5713,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         print(f"找不到原始备份 {backup}")
         return 1
     if getattr(sys, "frozen", False) and PACK_TOOL.exists():
-        result = subprocess.run([str(PACK_TOOL), "--restore"], capture_output=True, text=True)
+        result = _run_hidden([str(PACK_TOOL), "--restore"], capture_output=True, text=True)
         print(result.stdout[-2000:])
         if result.returncode != 0:
             print(result.stderr[-2000:])
@@ -3781,7 +6035,7 @@ def _bench_one_stage(bridge: Bridge, stage: int, seconds: float) -> dict[str, An
         xp = exp1 - exp0
     else:
         need = int(bridge.call("call", method="required_experience_for_level",
-                               args=[lvl0, 0]).get("result") or 0)
+                               args=[lvl0, hero_ascension(bridge)]).get("result") or 0)
         xp = max(0, need - exp0) + exp1
     journal = bridge.call("node", path="/root/HeroState",
                           prop="stage_experience_journal").get("value") or {}
@@ -3803,13 +6057,16 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
         prev_paused = bool(ctl.get("paused"))
         stg = bridge.call("stage")
         highest = int(stg.get("highest_cleared") or 0)
+        difficulty = int(stg.get("difficulty") or 0)
         status = bridge.call("status")
         level = int(status.get("level") or 1)
+        asc = hero_ascension(bridge)
         lvl, exp = _bench_hero_xp(bridge)
         level = lvl
         need = int(bridge.call("call", method="required_experience_for_level",
-                               args=[level, 0]).get("result") or 0) - exp
+                               args=[level, asc]).get("result") or 0) - exp
 
+        access_max = max_accessible_stage(bridge, highest)
         if args.stages:
             stages: list[int] = []
             for tok in re.split(r"[\s,]+", str(args.stages).strip()):
@@ -3817,10 +6074,22 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
                     stages.append(int(tok))
         else:
             stages = []
-            for off in (0, 3, 7, 11, 15, 19, 23):
-                s = highest - off
-                if s >= 1 and s not in stages:
+
+            def add_stage(s: int) -> None:
+                if s < 1:
+                    return
+                s = min(s, 107)
+                if s not in stages:
                     stages.append(s)
+
+            # 顶部候选（靠近最高已通关）+ 中低段保底：高关打不过/会死时仍能测出结果
+            for off in (0, 3, 7, 11):
+                add_stage(highest - off)
+            for s in (highest // 2, 10, 5, 1):
+                add_stage(s)
+            cur = int(rules.get("xp_farm_stage") or 0)
+            if 0 < cur <= highest:
+                add_stage(cur)       # 保留当前经验关参与实测，避免测不到它而误换
         seconds = max(5.0, float(args.seconds))
         print(f"角色 {level} 级，最高通关 {highest} 关；每个候选采样 {seconds:.0f} 秒。")
         if need > 0:
@@ -3830,7 +6099,7 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
 
         results: list[dict[str, Any]] = []
         for stage in stages:
-            if stage > highest and highest > 0:
+            if highest > 0 and stage > highest:
                 print(f"  关卡 {stage}: 还没通关，跳过")
                 continue
             try:
@@ -3872,6 +6141,8 @@ def cmd_xp_bench(args: argparse.Namespace) -> int:
                 "at": time.time(),
                 "level": int(final_status.get("level") or level),
                 "power": float(final_status.get("power") or 0.0),
+                "ascension": asc,
+                "difficulty": difficulty,
                 "best_stage": best,
                 "results": [{"stage": r["stage"], "xp_per_hour": round(r["xp_per_hour"]),
                              "kills": r["kills"]} for r in results],
@@ -3950,6 +6221,7 @@ def cmd_gold_bench(args: argparse.Namespace) -> int:
         prev_paused = bool(ctl.get("paused"))
         stg = bridge.call("stage")
         highest = int(stg.get("highest_cleared") or 0)
+        difficulty = int(stg.get("difficulty") or 0)
         status = bridge.call("status")
         level = int(status.get("level") or 1)
         power = float(status.get("power") or 0.0)
@@ -4070,6 +6342,7 @@ def cmd_gold_bench(args: argparse.Namespace) -> int:
         best = int(valid[0]["stage"])
         print(f"\n最适合刷金币的关卡：{best}（约 {valid[0]['gold_per_hour']:.0f} 金/小时）")
         meta = {"at": time.time(), "level": level, "power": power,
+                "ascension": hero_ascension(bridge), "difficulty": difficulty,
                 "best_stage": best, "results": valid}
         try:
             gold_bench_meta_file().parent.mkdir(parents=True, exist_ok=True)
@@ -4481,6 +6754,55 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class _NullWriter:
+    """无控制台（windowed）打包下代替 sys.stdout/stderr 的空写入器。"""
+
+    def write(self, s: str) -> int:
+        return len(s)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def reconfigure(self, **kwargs: Any) -> None:
+        pass
+
+
+class _FileWriter:
+    """把 print 输出追加写到指定文件（重测子进程用它保留日志）。"""
+
+    def __init__(self, path: str):
+        self._path = path
+
+    def write(self, s: str) -> int:
+        try:
+            with open(self._path, "a", encoding="utf-8") as fh:
+                fh.write(s)
+        except OSError:
+            pass
+        return len(s)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def reconfigure(self, **kwargs: Any) -> None:
+        pass
+
+
+def ensure_stdio() -> None:
+    """无控制台 exe 里 sys.stdout/stderr 是 None，补一个可用的输出流。"""
+    if sys.stdout is None:
+        path = os.environ.get("MLI_STDOUT_LOG")
+        sys.stdout = _FileWriter(path) if path else _NullWriter()
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+
+
 def fix_console_encoding() -> None:
     """Always emit UTF-8.
 
@@ -4539,6 +6861,7 @@ def acquire_driver_lock() -> bool:
 
 
 def main() -> int:
+    ensure_stdio()
     fix_console_encoding()
     parser = build_parser()
     argv = _extract_game_dir_arg(list(sys.argv[1:]))
@@ -4556,13 +6879,14 @@ def main() -> int:
         print()
         print("要换一个实例：先关掉原来的窗口（或结束它的进程）再启动。")
         print("只是想看状态的话，用只读命令：MLIAssistant.exe status")
-        # 已经有助手在后台跑时，双击 exe 直接把现有面板在浏览器里打开，
-        # 不让用户觉得「点了没反应/没窗口」
-        url = "http://127.0.0.1:8767/"
+        # 已经有一个助手在跑（通常已经打开了原生窗口）：把它的窗口提到前台；
+        # 没找到窗口（例如后台 run 模式）就静默退出，不弹浏览器
         try:
-            import webbrowser
-            webbrowser.open(url)
-            print(f"已在浏览器打开现有面板：{url}")
+            import ctypes
+            hwnd = ctypes.windll.user32.FindWindowW(None, "Mini Legends Idle 挂机助手")
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, 9)        # SW_RESTORE
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
         return 1

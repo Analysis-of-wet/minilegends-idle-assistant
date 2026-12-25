@@ -44,6 +44,11 @@ var _pending_at := 0
 var _paused := false
 var _stop_requested := false
 var _pending_mode := ""
+var _forge_craft_step := 0
+var _forge_craft_at := 0
+var _forge_craft_recipe := ""
+var _forge_craft_opened := false
+var _forge_craft_retries := 0
 var _log_f: FileAccess = null
 var _last_error := ""
 
@@ -85,6 +90,7 @@ func _process(_delta: float) -> void:
 	if _pending_stage > 0 or _pending_mode == "boss":
 		_try_start_pending()
 	_upgrade_tick()
+	_forge_craft_tick()
 	while _server.is_connection_available():
 		var peer := _server.take_connection()
 		if peer != null:
@@ -159,6 +165,8 @@ func _dispatch(line: String) -> Dictionary:
 			return _museum_upgrade(req)
 		"forge":
 			return _call_service("res://hero/forge_service.gd", req)
+		"forge_craft":
+			return _forge_craft(req)
 		"autoup":
 			return _call_service("res://ui/forge_auto_upgrade.gd", req, false)
 		"auto":
@@ -167,6 +175,12 @@ func _dispatch(line: String) -> Dictionary:
 			return _control(req)
 		"scriptmethods":
 			return _script_methods(req)
+		"spawn_profile":
+			return _spawn_profile(req)
+		"icon_png":
+			return _icon_png(req)
+		"tex_png":
+			return _tex_png(req)
 		"callnode":
 			return _call_node(req)
 		"press_button":
@@ -201,6 +215,8 @@ func _dispatch(line: String) -> Dictionary:
 			return _call(req)
 		"equip":
 			return _equip(req)
+		"equip_intent":
+			return _equip_intent(req)
 		"quote":
 			return _quote(req)
 		"salvage":
@@ -295,7 +311,7 @@ func _status() -> Dictionary:
 		"storage_used": store_used,
 		"storage_cap": store_cap,
 		"occupancy": occupancy,
-		"instances": _instances().size(),
+		"instances": _live_instance_count(),
 		"cap": _cap,
 	}
 	if _hero != null:
@@ -332,19 +348,54 @@ func _storage_cap() -> int:
 
 
 func _materials() -> Dictionary:
-	var out := {}
-	var hud = _find_by_script("forge_hud.gd")
-	if hud != null:
-		for id in ["upgrade_stone_common", "upgrade_stone_uncommon", "upgrade_stone_rare"]:
-			out[id] = hud.call("_available_materials", id)
-		return out
-	for k in _instances():
-		var v = _instances()[k]
-		if typeof(v) == TYPE_DICTIONARY:
-			var t := str((v as Dictionary).get("template", ""))
-			if t.begins_with("upgrade_stone"):
-				out[t] = int(out.get(t, 0)) + 1
+	# 按背包+仓库里真实存在的堆叠求和（含 Steam 来源堆叠与全部稀有度）。
+	# 旧实现用 forge_hud._available_materials，只统计本地锻造石且漏掉后两档。
+	var out := {
+		"upgrade_stone_common": 0,
+		"upgrade_stone_uncommon": 0,
+		"upgrade_stone_rare": 0,
+		"upgrade_stone_epic": 0,
+		"upgrade_stone_legendary": 0,
+	}
+	var inst := _instances()
+	var ids: Array = []
+	ids.append_array(_inventory())
+	ids.append_array(_storage())
+	for v in ids:
+		var id := str(v)
+		if id == "" or not inst.has(id):
+			continue
+		var d = inst[id]
+		if typeof(d) != TYPE_DICTIONARY:
+			continue
+		var dd = d as Dictionary
+		var tpl := str(dd.get("template", dd.get("definition_id", "")))
+		if not tpl.begins_with("upgrade_stone_"):
+			continue
+		var qty := int(dd.get("quantity", 1))
+		if qty <= 0:
+			qty = 1
+		out[tpl] = int(out.get(tpl, 0)) + qty
 	return out
+
+
+func _live_instance_count() -> int:
+	# item_instances 会残留已分解/已消耗的旧记录，只统计真正在包/仓/装备上的
+	var inst := _instances()
+	var seen := {}
+	for arr in [_inventory(), _storage()]:
+		for v in arr:
+			var id := str(v)
+			if id != "" and inst.has(id):
+				seen[id] = true
+	if _hero != null:
+		var eq = _hero.get("equipment")
+		if typeof(eq) == TYPE_DICTIONARY:
+			for v in (eq as Dictionary).values():
+				var id2 := str(v)
+				if id2 != "" and inst.has(id2):
+					seen[id2] = true
+	return seen.size()
 
 
 func _find_by_script(suffix: String) -> Node:
@@ -390,6 +441,7 @@ func _bag() -> Dictionary:
 			"kind_cn": _slot_cn(str(dd.get("slot", ""))),
 			"name": str(dd.get("name", "")),
 			"name_cn": _cn(str(dd.get("name", ""))),
+			"template": str(dd.get("template", dd.get("definition_id", ""))),
 			"item_level": int(dd.get("item_level", 0)),
 			"equipped": eq.has(id),
 			"locked": bool(dd.get("dismantle_locked", false)),
@@ -429,6 +481,9 @@ func _candidates(req: Dictionary) -> Dictionary:
 		var rarity := str(d.get("rarity", ""))
 		var kind := str(d.get("slot", ""))
 		if rarity == "" or kind == "" or kind == "material":
+			continue
+		# Steam 来源装备本地分解会返回 invalid（需要游戏内走服务器），不进候选
+		if id.begins_with("steam_") or str(d.get("economy_origin", "")) == "server_steam":
 			continue
 		# legendary and better gear is never touched
 		if int(order.get(rarity, 9)) >= keep_rank:
@@ -845,6 +900,29 @@ func _equip(req: Dictionary) -> Dictionary:
 	return _reply({"result": res, "kind": kind, "before": before_id, "after": after_id})
 
 
+# Equip through the game's EquipmentIntents service (the path the inventory
+# UI uses when a registered / Steam-origin item is being replaced).
+func _equip_intent(req: Dictionary) -> Dictionary:
+	if not _state_ready():
+		return _error("character not loaded")
+	var node = _find_by_script("equipment_intents.gd")
+	if node == null:
+		return _error("EquipmentIntents not found")
+	var action := str(req.get("action", "equip"))
+	var item_id := str(req.get("id", ""))
+	var replacement := str(req.get("replacement_id", ""))
+	var out := {}
+	for fn in ["eligible", "protects"]:
+		if node.has_method(fn) and item_id != "":
+			out[fn] = node.call(fn, _hero, item_id)
+	if bool(req.get("probe", false)):
+		return _reply(out)
+	var res = node.call("submit", _hero, action, item_id, replacement)
+	_log("equip intent %s id=%s repl=%s -> %s" % [action, item_id, replacement, str(res).substr(0, 160)])
+	out["result"] = res
+	return _reply(out)
+
+
 # Read-only quote for arbitrary reference shapes (used to discover how a
 # storage slot has to be addressed).
 func _quote(req: Dictionary) -> Dictionary:
@@ -881,6 +959,7 @@ func _storage_items() -> Dictionary:
 			"kind_cn": _slot_cn(str(dd.get("slot", ""))),
 			"name": str(dd.get("name", "")),
 			"name_cn": _cn(str(dd.get("name", ""))),
+			"template": str(dd.get("template", dd.get("definition_id", ""))),
 			"item_level": int(dd.get("item_level", 0)),
 			"locked": bool(dd.get("dismantle_locked", false)),
 		})
@@ -1221,6 +1300,8 @@ func _museum_upgrade(req: Dictionary) -> Dictionary:
 		var oid := str(od.get("id", ""))
 		if oid == "" or _museum_done.has(oid):
 			continue
+		if _museum_pending_at.has(oid) and Time.get_ticks_msec() < int(_museum_pending_at[oid]):
+			continue            # 刚提交待服务器确认，避免重复提交
 		var reqs = od.get("requirements", [])
 		if typeof(reqs) != TYPE_ARRAY or (reqs as Array).is_empty():
 			continue
@@ -1434,6 +1515,95 @@ func _upgrade_tick() -> void:
 	_upgrade_job_step(job)
 
 
+# Craft a recipe through the game's own Forge crafting catalog UI node.
+# forge_hud.open() builds the catalog a few frames later, so this runs as a
+# tiny state machine driven by _forge_craft_tick() in _process() and replies
+# immediately (caller polls the material count).  The catalog's _choose() +
+# _perform() is the exact path the Craft button uses.
+func _forge_craft(req: Dictionary) -> Dictionary:
+	if not _state_ready():
+		return _error("character not loaded")
+	if _forge_craft_step != 0:
+		return _error("forge craft already in progress")
+	var recipe := str(req.get("recipe", ""))
+	if recipe == "":
+		return _error("recipe is required")
+	var hud = _find_by_script("forge_hud.gd")
+	if hud == null:
+		return _error("forge_hud not found")
+	var pre_cat = _find_descendant_script(hud, "forge_crafting_catalog.gd")
+	_forge_craft_opened = false
+	if pre_cat == null:
+		_forge_craft_opened = true
+		if hud.has_method("open"):
+			hud.call("open")
+		else:
+			return _error("forge_hud has no open()")
+	_forge_craft_recipe = recipe
+	_forge_craft_retries = 0
+	_forge_craft_step = 1
+	_forge_craft_at = Time.get_ticks_msec() + 300
+	_log("forge craft %s queued (opened=%s)" % [recipe, str(_forge_craft_opened)])
+	return _reply({"queued": true, "recipe": recipe})
+
+
+func _find_descendant_script(node: Node, suffix: String) -> Node:
+	if node == null:
+		return null
+	for c in node.get_children():
+		var scr = c.get_script()
+		if scr != null and str(scr.resource_path).ends_with(suffix):
+			return c
+		var deeper = _find_descendant_script(c, suffix)
+		if deeper != null:
+			return deeper
+	return null
+
+
+func _forge_craft_tick() -> void:
+	if _forge_craft_step == 0:
+		return
+	var now := Time.get_ticks_msec()
+	if now < _forge_craft_at:
+		return
+	var hud = _find_by_script("forge_hud.gd")
+	var cat: Node = null
+	if hud != null:
+		cat = _find_descendant_script(hud, "forge_crafting_catalog.gd")
+	if _forge_craft_step == 1:
+		if cat == null:
+			_forge_craft_retries += 1
+			if _forge_craft_retries <= 14:
+				_forge_craft_at = now + 250
+				return
+			_log("forge craft failed: catalog not appeared")
+			_forge_craft_step = 4
+			_forge_craft_at = now + 100
+			return
+		if cat.has_method("ensure_built"):
+			cat.call("ensure_built")
+		if cat.has_method("_choose"):
+			cat.call("_choose", _forge_craft_recipe)
+		_forge_craft_step = 3
+		_forge_craft_at = now + 450
+		return
+	if _forge_craft_step == 3:
+		if cat != null and cat.has_method("_perform"):
+			cat.call("_perform")
+			_log("forge craft %s performed" % _forge_craft_recipe)
+		else:
+			_log("forge craft failed: catalog lost before perform")
+		_forge_craft_step = 4
+		_forge_craft_at = now + 1600
+		return
+	if _forge_craft_step == 4:
+		if _forge_craft_opened and hud != null and hud.has_method("close"):
+			hud.call("close")
+		_forge_craft_step = 0
+		_forge_craft_opened = false
+		_forge_craft_recipe = ""
+
+
 # Call a method on one of the game's own service scripts.  The forge
 # services take the live state as their first argument, so it is prepended
 # automatically unless the caller says otherwise.
@@ -1463,6 +1633,7 @@ func _call_service(path: String, req: Dictionary, with_state: bool = true) -> Di
 
 var _museum_orders: Array = []
 var _museum_done: Dictionary = {}
+var _museum_pending_at: Dictionary = {}
 var _upgrade_jobs: Array = []
 var _upgrade_last := 0
 
@@ -1578,14 +1749,39 @@ func _museum_scan() -> Dictionary:
 				if int(rqd.get("min_upgrade", 0)) > 0:
 					blocked_upgrade += 1
 				continue
-			picks.append(str((cs as Array)[0].get("id", "")))
+			# 优先用服务器已登记（registered=true）的候选；没有时仍尝试本地
+			# 掉落（2026-12-22 实测新掉落的本地装备可正常捐赠，只有部分旧
+			# 物品回执服务器不认 item_not_owned；由助手按 progress 确认/冷却）
+			var chosen := ""
+			var fallback := ""
+			for cand in (cs as Array):
+				if typeof(cand) != TYPE_DICTIONARY:
+					continue
+				var cd = cand as Dictionary
+				var cid := str(cd.get("id", ""))
+				if cid == "":
+					continue
+				if bool(cd.get("registered", false)):
+					chosen = cid
+					break
+				if fallback == "":
+					fallback = cid
+			if chosen == "":
+				chosen = fallback
+			if chosen == "":
+				if int(rqd.get("min_upgrade", 0)) > 0:
+					blocked_upgrade += 1
+				continue
+			picks.append(chosen)
 		if all_done:
 			done_count += 1
 			continue
 		if not picks.is_empty():
+			var oname := str(od.get("name", ""))
 			feasible.append({
 				"id": oid,
-				"name": str(od.get("name", "")),
+				"name": oname,
+				"name_cn": _cn(oname),
 				"tier": str(od.get("tier", "")),
 				"items": picks,
 				"reward": od.get("reward", {}),
@@ -1608,6 +1804,7 @@ func _museum_light(req: Dictionary) -> Dictionary:
 	var order_id := str(req.get("order_id", ""))
 	var light_all := bool(req.get("all", false))
 	var done: Array = []
+	var pending: Array = []
 	var errors: Array = []
 	var targets: Array = []
 	if order_id != "":
@@ -1637,7 +1834,7 @@ func _museum_light(req: Dictionary) -> Dictionary:
 			status_text = str(rd.get("status", ""))
 			if status_text in ["battle", "offline", "error", "failed", "invalid",
 					"rejected", "inventory_stale", "unavailable", "busy",
-					"no_candidates", "locked"]:
+					"no_candidates", "locked", "pending"]:
 				done_ok = false
 		elif typeof(res) == TYPE_BOOL and not bool(res):
 			done_ok = false
@@ -1645,12 +1842,16 @@ func _museum_light(req: Dictionary) -> Dictionary:
 			_museum_done[oid] = true
 			done.append({"order": oid, "items": picks, "result": res})
 			_log("museum light %s -> %s" % [oid, str(res).substr(0, 120)])
+		elif status_text == "pending":
+			_museum_pending_at[oid] = Time.get_ticks_msec() + 60000
+			pending.append({"order": oid, "items": picks, "result": res})
+			_log("museum light %s pending -> %s" % [oid, str(res).substr(0, 160)])
 		else:
 			errors.append({"order": oid, "error": status_text if status_text != "" else str(res).substr(0, 80)})
 			_log("museum light %s rejected -> %s" % [oid, str(res).substr(0, 120)])
 		if not light_all:
 			break
-	return _reply({"lit": done, "errors": errors})
+	return _reply({"lit": done, "pending": pending, "errors": errors})
 
 
 # Turn the game's own auto-repeat / auto-advance (push stages) on or off.
@@ -1937,6 +2138,93 @@ func _press_button(req: Dictionary) -> Dictionary:
 	if not pressed.is_empty():
 		_log("pressed: %s" % str(pressed))
 	return _reply({"pressed": pressed})
+
+
+# 关卡刷怪物种构成探测：group_spawn_schedule 的 profile/configure 返回 void，
+# 只写成员变量，这里实例化后调用它再把内部字段读出来（供狩猎图鉴自动选关）。
+func _spawn_profile(req: Dictionary) -> Dictionary:
+	var scr = load("res://world/group_spawn_schedule.gd")
+	if scr == null:
+		return _error("cannot load group_spawn_schedule.gd")
+	var obj = scr.new()
+	var stage := int(req.get("stage", 1))
+	var with_companion := bool(req.get("with_companion", true))
+	var mode := str(req.get("mode", "profile"))
+	var extra_groups := int(req.get("extra_groups", 0))
+	if mode == "profile":
+		if obj.has_method("profile"):
+			obj.call("profile", stage, with_companion, extra_groups)
+	elif obj.has_method("configure"):
+		obj.call("configure", stage, req.get("waves", []), with_companion,
+				extra_groups, int(req.get("simultaneous", 0)),
+				req.get("pack_sizes", []))
+	var out := {}
+	for p in obj.get_property_list():
+		var pn := str(p.get("name", ""))
+		if pn == "" or pn == "script" or pn.begins_with("@"):
+			continue
+		if int(p.get("usage", 0)) & PROPERTY_USAGE_CATEGORY:
+			continue
+		var v = obj.get(pn)
+		if typeof(v) == TYPE_DICTIONARY or typeof(v) == TYPE_ARRAY or typeof(v) == TYPE_STRING \
+				or typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_BOOL:
+			out[pn] = v
+		else:
+			out[pn] = str(v).substr(0, 300)
+	return _reply({"stage": stage, "props": out})
+
+
+# 导出某个物品模板在游戏里实际使用的缩略图（PNG base64），用于面板显示真实贴图。
+func _icon_png(req: Dictionary) -> Dictionary:
+	var tpl := str(req.get("template", ""))
+	if tpl == "":
+		return _error("template required")
+	var node = _find_by_script("item_thumbnail.gd")
+	if node == null:
+		return _error("item_thumbnail not found")
+	var tex = null
+	for fn in ["_baked_tile", "_base_tile"]:
+		if node.has_method(fn):
+			var r = node.call(fn, tpl)
+			if r != null and r is Texture2D:
+				tex = r
+				break
+	if tex == null:
+		return _error("no texture for %s" % tpl)
+	var img: Image = tex.get_image()
+	if img == null:
+		return _error("no image")
+	var buf := img.save_png_to_buffer()
+	return _reply({"width": img.get_width(), "height": img.get_height(),
+		"png_b64": Marshalls.raw_to_base64(buf)})
+
+
+# 读取某个界面节点（如 item_thumbnail / TextureRect）当前显示的贴图并导出 PNG。
+func _tex_png(req: Dictionary) -> Dictionary:
+	var path := str(req.get("path", ""))
+	if path == "":
+		return _error("path required")
+	var n = get_node_or_null(path)
+	if n == null:
+		return _error("no such node")
+	var tex = null
+	var v = n.get("texture")
+	if v != null and v is Texture2D:
+		tex = v
+	if tex == null and n.has_method("_baked_tile"):
+		var data = n.get("item_data")
+		if typeof(data) == TYPE_DICTIONARY:
+			var r = n.call("_baked_tile", str((data as Dictionary).get("template", "")))
+			if r != null and r is Texture2D:
+				tex = r
+	if tex == null:
+		return _error("no texture on node")
+	var img: Image = tex.get_image()
+	if img == null:
+		return _error("no image")
+	var buf := img.save_png_to_buffer()
+	return _reply({"width": img.get_width(), "height": img.get_height(),
+		"png_b64": Marshalls.raw_to_base64(buf)})
 
 
 # Method list (with argument names) of any node's script.
