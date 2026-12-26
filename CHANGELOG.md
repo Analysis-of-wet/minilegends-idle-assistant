@@ -6,6 +6,25 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.19 — 适配游戏 1.0.5（build 27679247，加密 pck + 内容校验）
+
+- **适配新版加密 pck**：build 27679247 起官方 pck 目录和所有文件都改为
+  AES-256-CFB 加密（密钥编译在 `MiniLegendsIdle.exe` 的 `.data` 段）。
+  `mli_pck_patch.py` / `MLIPackTool.exe` 现在会自动从 exe 定位密钥、解密读取
+  目录与 `project.binary`，并把修改/新增的 bridge 脚本按同样格式加密写回；
+  旧版明文 pck 仍然兼容
+- **绕过新版 exe 内容校验**：新版 exe 在 `setup` 里校验
+  `SHA-256(MiniLegendsIdle.pck)` 是否等于编译进去的构建哈希（同一个哈希还会作为
+  `X-Client-Proof` 的 `content_sha256` 上报）。工具不修改哈希字符串，只把
+  “校验失败 -> 报 content does not match the installed build 并退出”的 6 字节
+  条件跳转改成 NOP；原 exe 备份为 `MiniLegendsIdle.exe.bak`，`--restore` /
+  `uninstall` 会同时还原 pck 与 exe
+- **更新后自动重注入**：助手启动/守护检查同时确认 pck 含 bridge 且 exe 校验已绕过；
+  Steam 更新覆盖 pck 或 exe 后会自动刷新备份、重新注入并重启游戏
+- **修复重测期间游戏崩溃后助手卡死不自动重启**（v0.4.18）：守护改以用户暂停标志为准，
+  游戏进程消失时中止重测子进程并记失败冷却，随后自动重启游戏
+- 构建依赖新增 `pycryptodome`（GitHub Actions 与本地构建均需）
+
 ## v0.4.15 — 适配游戏 1.0.4；公会“分解装备 / 博物馆捐赠”契约自动识别与预留
 
 - **适配游戏 1.0.4**（build 27483636，已验证版本号更新为 1.0.4）。1.0.4 起

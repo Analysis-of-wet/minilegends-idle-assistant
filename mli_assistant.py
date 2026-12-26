@@ -5475,11 +5475,21 @@ def find_pack_tool() -> Path | None:
 
 
 def bridge_installed() -> bool:
-    """True when the shipped pck already carries our autoload entry.
+    """True when the shipped pck carries our autoload and the exe lets it run.
 
-    注入后的 pck 文件表（开头约 0.6MB）里会有 live_sync_bridge.gd 条目，
-    官方原版没有；只读开头 8MB，避免每次扫描整个 768MB 资源包。
+    新版本游戏（build 27679247 起）的 pck 目录/文件都加密了，文件表里看不到
+    明文标记；交给 mli_pck_patch 解析目录判断（需要时从游戏 exe 取密钥）。
+    新版 exe 还会校验 pck 的 SHA-256，需要同时确认 exe 的校验分支已绕过
+    （Steam 校验/更新把 exe 还原成官方版时这里会变回 False 并触发重新注入）。
     """
+    try:
+        import mli_pck_patch as _pck
+        if not _pck.pck_has_bridge(str(pck_path())):
+            return False
+        return _pck.exe_patched(str(game_dir() / GAME_EXE))
+    except BaseException:
+        pass
+    # 旧版明文 pck 兜底：开头 8MB 里直接找 marker
     markers = (b"live_sync_bridge.gd", b"autoload/LiveSyncBridge")
     try:
         with open(pck_path(), "rb") as handle:
@@ -5508,6 +5518,10 @@ def ensure_bridge() -> bool:
         return False
     ok = bridge_installed()
     log_line("bridge 注入 " + ("成功" if ok else "失败"))
+    if not ok and getattr(result, "returncode", 0) != 0:
+        lines = (result.stdout or result.stderr or "").strip().splitlines()
+        if lines:
+            log_line("注入工具输出：" + lines[-1])
     return ok
 
 
@@ -5860,7 +5874,9 @@ def cmd_install(args: argparse.Namespace) -> int:
 def cmd_uninstall(args: argparse.Namespace) -> int:
     pck = pck_path()
     backup = pck_backup()
-    if not backup.exists():
+    exe = game_dir() / GAME_EXE
+    exe_backup = game_dir() / (GAME_EXE + ".bak")
+    if not backup.exists() and not exe_backup.exists():
         print(f"找不到原始备份 {backup}")
         return 1
     if getattr(sys, "frozen", False) and PACK_TOOL.exists():
@@ -5874,17 +5890,26 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         if game_running():
             print("游戏还在运行，先关掉游戏再还原。")
             return 1
-        shutil.copy2(backup, pck)
-        print(f"已复制官方备份回 {pck}")
+        if backup.exists():
+            shutil.copy2(backup, pck)
+            print(f"已复制官方备份回 {pck}")
+        if exe_backup.exists():
+            shutil.copy2(exe_backup, exe)
+            print(f"已复制官方备份回 {exe}")
     try:
-        same = pck.stat().st_size == backup.stat().st_size and \
-            pck.read_bytes() == backup.read_bytes()
+        same = (not backup.exists()) or (
+            pck.stat().st_size == backup.stat().st_size and
+            pck.read_bytes() == backup.read_bytes())
+        exe_same = (not exe_backup.exists()) or (
+            exe.stat().st_size == exe_backup.stat().st_size and
+            exe.read_bytes() == exe_backup.read_bytes())
     except OSError:
         same = False
-    if not same:
-        print("还原未完成：当前 pck 与官方备份不一致（游戏是否还在运行？）")
+        exe_same = False
+    if not same or not exe_same:
+        print("还原未完成：当前文件与官方备份不一致（游戏是否还在运行？）")
         return 1
-    log_line("已还原官方 pck")
+    log_line("已还原官方 pck 与 exe")
     return 0
 
 

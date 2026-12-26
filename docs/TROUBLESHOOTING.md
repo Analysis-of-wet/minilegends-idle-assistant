@@ -74,14 +74,15 @@ MLIAssistant.exe clean-crash
 
 ## 注入后游戏起不来 / 文件损坏
 
-还原官方 pck：
+还原官方 pck 与 exe：
 
 ```bat
 MLIAssistant.exe uninstall
 ```
 
 如果连 uninstall 都失败，手动把游戏目录里的 `MiniLegendsIdle.pck.bak` 复制成
-`MiniLegendsIdle.pck`。再不行用 Steam 的「验证游戏文件完整性」——它会把 pck 恢复成官方版。
+`MiniLegendsIdle.pck`、`MiniLegendsIdle.exe.bak` 复制成 `MiniLegendsIdle.exe`。
+再不行用 Steam 的「验证游戏文件完整性」——它会把 pck 和 exe 都恢复成官方版。
 
 ## 仓库搬东西会丢物品
 

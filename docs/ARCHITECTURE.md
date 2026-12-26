@@ -49,6 +49,14 @@ Godot 4 的 `.pck` 结构：
 - 重建后逐条校验 md5，并确认除 `project.binary` 外每个原始文件逐字节一致
 - `MiniLegendsIdle.pck.bak` 是官方原版备份。**当前 pck 不是注入版**时（游戏更新过），
   先把当前 pck 刷新成备份再注入——避免拿旧备份重建把游戏降级
+- **build 27679247 起**（2026-12-26）目录与每个文件都改为 AES-256-CFB 加密
+  （格式：`md5(16) | plain_len(u64) | iv(16) | ciphertext`，目录同样加密）；
+  密钥不写死，扫描 `MiniLegendsIdle.exe` 的 `.data` 段自动定位（可用 `MLI_PCK_KEY`
+  环境变量覆盖）。修改后的 `project.binary` 与新增的 bridge 文件按同一格式加密写回
+- 同一版本 exe 在 `setup` 里校验 `SHA-256(MiniLegendsIdle.pck)` 是否等于编译进去的
+  构建哈希（该哈希也用于 `X-Client-Proof` 的 `content_sha256`）。工具不改哈希值，
+  只把“校验失败 -> 报 content does not match 并退出”的 6 字节条件跳转替换成 NOP；
+  原 exe 备份为 `MiniLegendsIdle.exe.bak`，`--restore` 同时还原 pck 与 exe
 
 ## bridge 协议
 

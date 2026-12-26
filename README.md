@@ -99,7 +99,7 @@ MLIAssistant.exe enter          让游戏自己进入世界
 MLIAssistant.exe clean-crash    清理待上报的诊断报告
 MLIAssistant.exe startup        开机自启开关
 MLIAssistant.exe install        注入 bridge（需先退出游戏）
-MLIAssistant.exe uninstall      还原官方 pck
+MLIAssistant.exe uninstall      还原官方 pck 与 exe
 ```
 
 ## 下载与完整性校验
@@ -154,6 +154,9 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 
 - **注入 pck 而非外挂进程**：Godot 导出模板剥掉了引擎符号，从外部调 GDScript 成本与风险更高。
 - **不模拟鼠标**：玩家本人在玩，抢鼠标会冲突；UI 坐标也容易变。
+- 新版游戏（build 27679247 起）的加密 pck 与 exe 内容完整性校验也已自动适配：工具从 exe
+  定位 AES 密钥读写加密 pck，并把 exe 里“pck 哈希不匹配就退出”的分支改成 NOP（不改哈希值本身，
+  原始 exe 备份为 `MiniLegendsIdle.exe.bak`）
 - 注入方式：往 `project.binary` 插入 `autoload/LiveSyncBridge`，追加 `live_sync_bridge.gd` 与
   `.remap`；其余文件逐字节保持原样，重建后校验 md5。官方备份在游戏更新时自动刷新，不会降级游戏。
 

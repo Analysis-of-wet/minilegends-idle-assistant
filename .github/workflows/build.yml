@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install build deps
-        run: pip install pyinstaller pywebview pythonnet bottle
+        run: pip install pyinstaller pywebview pythonnet bottle pycryptodome
 
       - name: Build
         shell: pwsh

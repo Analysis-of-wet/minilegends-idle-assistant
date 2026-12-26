@@ -8,15 +8,15 @@
     压成 zip 并生成 SHA-256 校验文件。运行时的 exe 不需要 Python 或任何依赖。
 
     依赖（仅构建用）：
-        pip install pyinstaller pywebview
+        pip install pyinstaller pywebview pycryptodome
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File build.ps1
-    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.16
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.19
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.16",
+    [string]$Version = "0.4.19",
     [switch]$SkipClean
 )
 
