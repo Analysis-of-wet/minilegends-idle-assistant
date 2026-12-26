@@ -262,6 +262,32 @@ def read_pck(path, exe_path=None):
             "key": key}
 
 
+def read_pck_files(path, names, exe_path=None):
+    """Read and decrypt selected entries from a pack in one pass.
+
+    Returns {entry_path: bytes}; missing entries are simply absent.
+    """
+    info = read_pck(path, exe_path)
+    wanted = set(names)
+    found = {}
+    file_base = info["file_base"]
+    key = info.get("key")
+    with open(path, "rb") as f:
+        for entry in info["entries"]:
+            if entry["path"] not in wanted:
+                continue
+            f.seek(file_base + int(entry["off"]))
+            blob = f.read(_entry_disk_size(entry))
+            if len(blob) < _entry_disk_size(entry):
+                raise SystemExit("truncated pck entry: %s" % entry["path"])
+            if int(entry["flags"]) & PACK_FILE_ENCRYPTED:
+                data = _decrypt_blob(blob, key, entry["md5"])
+            else:
+                data = blob[:int(entry["size"])]
+            found[entry["path"]] = data
+    return found
+
+
 def _locate_key(exe_path, dir_md5, dir_len, dir_iv, dir_ct):
     if AES is None:
         raise SystemExit("pycryptodome is required for encrypted pck")

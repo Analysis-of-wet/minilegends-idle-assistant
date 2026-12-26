@@ -6,6 +6,24 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.20 — 适配游戏成就系统：自动领取成就称号 + 面板成就页
+
+- **自动领取成就称号**（规则 `auto_claim_achievements`，默认开）：新版游戏新增 75 个成就称号
+  （英雄 / 战役 / 地狱深坑 / 收藏），达成条件后要在游戏里手动点领取才会生效，且属性加成永久叠加、
+  全账号生效。助手每 `achievement_check_interval_seconds`（默认 60s）读取游戏内
+  `WeeklyRanking` 的成就进度与已领取列表，发现已达成未领取的称号时先自动回城、打开游戏
+  「成就」界面，再调用游戏自身 `WeeklyRanking.claim_achievement(id)` 领取，逐个轮询
+  `busy()` 等服务端确认，领完自动关闭界面继续挂机；失败自动冷却 10 分钟
+- **面板新增「成就」页**：已领取 / 可领取 / 加成总计 / Steam 成就完成数指标卡；可领取称号列表
+  （中文名、分组、达成条件、加成、领取中状态）；进行中最接近达成的 12 个成就及进度条；
+  四个分组领取进度；33 个 Steam 成就完成状态与说明；顶部「立即检查并领取」按钮
+- **Steam 成就进度展示**：读取 `HeroState.achievement_progress` 显示完成数；新解锁时在日志记录
+  `Steam 成就解锁：名称`；自动解锁与 Steam 同步仍由游戏自带 `GameAchievements` 完成
+- **称号定义动态读取**：称号名称/条件/加成说明直接从游戏 pck 的 `data/achievement-titles.json`、
+  `localization/achievement-titles.json`、`localization/title-gallery.json` 解密读取（新增
+  `mli_pck_patch.read_pck_files`），游戏后续新增称号无需更新助手
+- 概览页新增「成就称号」指标卡；自动化设置新增「成就称号自动领取」开关与检查间隔配置
+
 ## v0.4.19 — 适配游戏 1.0.5（build 27679247，加密 pck + 内容校验）
 
 - **适配新版加密 pck**：build 27679247 起官方 pck 目录和所有文件都改为

@@ -64,6 +64,252 @@ def pck_path() -> Path:
 def pck_backup() -> Path:
     return game_dir() / (PCK_NAME + ".bak")
 
+
+# ------------------------------------------------------------ achievements
+
+BONUS_FALLBACK = {
+    "damage": "伤害",
+    "health": "生命",
+    "defense": "防御",
+    "movement_speed": "移动速度",
+    "shield_percent": "护盾",
+    "healthy_target_damage_bonus": "对高生命值敌人的伤害",
+    "wounded_target_damage_bonus": "对受伤敌人的伤害",
+    "critical_damage": "暴击伤害",
+    "pet_healing": "宠物治疗",
+}
+
+_ACH_META: dict[str, Any] | None = None
+
+
+def _zh(value: Any) -> str:
+    if isinstance(value, list) and len(value) > 2 and value[2]:
+        return str(value[2])
+    if isinstance(value, list) and value:
+        return str(value[0])
+    if isinstance(value, str):
+        return value
+    return ""
+
+
+def _fmt_num(value: Any) -> str:
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return str(int(fv)) if fv == int(fv) else ("%g" % fv)
+
+
+def _achievement_requirement(ui: dict[str, str], metric: str,
+                             target: Any) -> str:
+    simple = ("level", "ascension", "floor", "species", "trophies", "kills",
+              "rank", "arena", "wins", "rare", "epic", "legend", "mythic",
+              "mounts", "mountlevel", "rareset", "epicset")
+    if metric in simple and ui.get(metric):
+        template = ui[metric]
+        try:
+            return template % int(float(target))
+        except (TypeError, ValueError):
+            return template
+    if metric == "maxepic":
+        return ui.get("maxepic") or "史诗宠物满级"
+    if metric == "gear":
+        mapping = {
+            "1": ui.get("gear1") or "全套传说装备",
+            "2": ui.get("gear2") or "全套卓越装备",
+            "3": ui.get("gear3") or "全套神话装备",
+            "4": ui.get("gear4") or "全套卓越神话装备",
+        }
+        return mapping.get(_fmt_num(target)) or "全套高品质装备"
+    if metric == "rush":
+        return ui.get("rush") or "60秒内通关任一噩梦关卡"
+    if metric.startswith("stage") and metric[5:].isdigit():
+        return "通关难度%s第%s关" % (int(metric[5:]) + 1, _fmt_num(target))
+    return "%s ≥ %s" % (metric, _fmt_num(target))
+
+
+def _format_bonus(bonus: dict[str, Any], gallery: dict[str, str]) -> str:
+    parts = []
+    for key in sorted(bonus or {}):
+        label = gallery.get(key) or BONUS_FALLBACK.get(key, key)
+        value = bonus[key]
+        try:
+            fv = float(value)
+            parts.append("%s +%g%%" % (label, fv))
+        except (TypeError, ValueError):
+            parts.append("%s +%s" % (label, value))
+    return " / ".join(parts)
+
+
+def achievement_metadata() -> dict[str, Any]:
+    """Load achievement titles / Steam list / Chinese labels from the game pck.
+
+    The game keeps these in data/achievement-titles.json, data/achievements.json
+    and localization/*.json; reading them from the pack (instead of hard-coding)
+    keeps the panel and auto-claim in sync when the game adds new titles.
+    """
+    global _ACH_META
+    if _ACH_META is not None:
+        return _ACH_META
+    base: dict[str, Any] = {"titles": {}, "groups": [], "steam": [],
+                            "gallery": {}, "error": ""}
+    try:
+        import mli_pck_patch as _pck
+        files = _pck.read_pck_files(str(pck_path()), [
+            "data/achievement-titles.json",
+            "localization/achievement-titles.json",
+            "localization/title-gallery.json",
+            "data/achievements.json",
+        ])
+        raw_titles = json.loads(files["data/achievement-titles.json"].decode("utf-8"))
+        raw_ui = json.loads(files["localization/achievement-titles.json"].decode("utf-8"))
+        raw_gallery = json.loads(files["localization/title-gallery.json"].decode("utf-8"))
+        raw_steam = json.loads(files["data/achievements.json"].decode("utf-8"))
+        ui = {str(k): _zh(v) for k, v in raw_ui.items()}
+        gallery = {str(k): _zh(v) for k, v in raw_gallery.items()}
+        groups = [{"key": g, "name": ui.get(g) or g}
+                  for g in ("hero", "campaign", "pit", "collection")]
+        titles: dict[str, dict[str, Any]] = {}
+        for tid, row in raw_titles.items():
+            if not isinstance(row, dict):
+                continue
+            group = str(row.get("group", ""))
+            if group and not any(x["key"] == group for x in groups):
+                groups.append({"key": group, "name": ui.get(group) or group})
+            metric = str(row.get("metric", ""))
+            target = row.get("target", 0)
+            bonus = row.get("bonus") if isinstance(row.get("bonus"), dict) else {}
+            names = row.get("names") or []
+            titles[str(tid)] = {
+                "id": str(tid),
+                "name": _zh(names) or str(tid),
+                "group": group,
+                "group_name": ui.get(group) or group,
+                "metric": metric,
+                "target": target,
+                "grade": int(row.get("grade") or 1),
+                "bonus": bonus,
+                "bonus_text": _format_bonus(bonus, gallery),
+                "requirement": _achievement_requirement(ui, metric, target),
+            }
+        steam = []
+        for row in raw_steam.get("achievements", []) if isinstance(raw_steam, dict) else []:
+            if isinstance(row, dict) and row.get("id"):
+                steam.append({
+                    "id": str(row["id"]),
+                    "name": str(row.get("name") or row["id"]),
+                    "desc": str(row.get("description") or ""),
+                })
+        base.update({"titles": titles, "groups": groups, "steam": steam,
+                     "gallery": gallery})
+    except BaseException as exc:
+        base["error"] = str(exc)
+    _ACH_META = base
+    return base
+
+
+def build_achievement_state(progress: dict[str, Any], owned_ids: list[Any],
+                            bonuses: dict[str, Any],
+                            steam_progress: dict[str, Any],
+                            pending_id: str = "") -> dict[str, Any]:
+    """Merge live game achievement progress with the title definitions."""
+    meta = achievement_metadata()
+    if meta.get("error"):
+        return {"available": False, "error": meta.get("error")}
+    progress = progress if isinstance(progress, dict) else {}
+    bonuses = bonuses if isinstance(bonuses, dict) else {}
+    steam_progress = steam_progress if isinstance(steam_progress, dict) else {}
+    owned = {str(x) for x in (owned_ids or [])}
+    titles_out: list[dict[str, Any]] = []
+    claimable: list[dict[str, Any]] = []
+    groups_out = {g["key"]: {"key": g["key"], "name": g["name"],
+                             "owned": 0, "total": 0, "claimable": 0}
+                  for g in meta["groups"]}
+    for tid, row in meta["titles"].items():
+        try:
+            cur = float(progress.get(row["metric"], 0) or 0)
+        except (TypeError, ValueError):
+            cur = 0.0
+        try:
+            target = float(row["target"])
+        except (TypeError, ValueError):
+            target = 0.0
+        reached = target > 0 and cur >= target
+        claimed = tid in owned
+        ready = bool(reached and not claimed)
+        if claimed:
+            status = "claimed"
+        elif ready:
+            status = "ready"
+        else:
+            status = "locked"
+        percent = 0.0 if target <= 0 else max(0.0, min(100.0, cur / target * 100.0))
+        item = {
+            "id": tid,
+            "name": row["name"],
+            "group": row["group"],
+            "group_name": row["group_name"],
+            "metric": row["metric"],
+            "cur": cur,
+            "cur_text": _fmt_num(cur),
+            "target": target,
+            "target_text": _fmt_num(row["target"]),
+            "percent": round(percent, 1),
+            "requirement": row["requirement"],
+            "bonus_text": row["bonus_text"],
+            "grade": row["grade"],
+            "state": status,
+            "pending": tid == pending_id,
+        }
+        titles_out.append(item)
+        grp = groups_out.setdefault(row["group"], {
+            "key": row["group"], "name": row["group_name"],
+            "owned": 0, "total": 0, "claimable": 0})
+        grp["total"] += 1
+        if claimed:
+            grp["owned"] += 1
+        elif ready:
+            grp["claimable"] += 1
+            claimable.append({
+                "id": tid, "name": row["name"], "group": row["group"],
+                "group_name": row["group_name"], "requirement": row["requirement"],
+                "bonus_text": row["bonus_text"], "grade": row["grade"],
+            })
+    owned_count = sum(1 for t in titles_out if t["state"] == "claimed")
+    group_list = list(groups_out.values())
+    in_progress = sorted(
+        (t for t in titles_out if t["state"] == "locked"),
+        key=lambda t: t["percent"], reverse=True)[:12]
+    steam_items: list[dict[str, Any]] = []
+    meta_steam = meta.get("steam") or []
+    if meta_steam:
+        for row in meta_steam:
+            steam_items.append({"id": row["id"], "name": row["name"],
+                                "desc": row["desc"],
+                                "done": bool(steam_progress.get(row["id"]))})
+    else:
+        for aid, done in steam_progress.items():
+            steam_items.append({"id": str(aid), "name": str(aid), "desc": "",
+                                "done": bool(done)})
+    steam_items.sort(key=lambda x: (x["done"], x["name"]))
+    steam_done = sum(1 for x in steam_items if x["done"])
+    return {
+        "available": True,
+        "total": len(titles_out),
+        "owned": owned_count,
+        "titles": titles_out,
+        "claimable": claimable,
+        "groups": group_list,
+        "in_progress": in_progress,
+        "bonuses": bonuses,
+        "bonuses_text": _format_bonus(bonuses, meta.get("gallery") or {}) or "—",
+        "steam": {"done": steam_done, "total": len(steam_items),
+                  "items": steam_items},
+        "pending": pending_id,
+        "updated_at": time.time(),
+    }
+
+
 RARITY_ORDER = {"Common": 0, "Uncommon": 1, "Rare": 2, "Epic": 3, "Legendary": 4, "Excellent": 5}
 
 DEFAULT_RULES: dict[str, Any] = {
@@ -119,6 +365,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "guild_upgrade_interval_seconds": 60,  # 检查公会能力升级的间隔
     "auto_mail_claim": True,     # 定期刷新邮箱并领取未领邮件（公会契约阶段奖励等）
     "mail_check_interval_seconds": 180,    # 检查/领取邮箱的间隔
+    "auto_claim_achievements": True,  # 成就称号达成条件后自动领取（永久叠加属性加成）
+    "achievement_check_interval_seconds": 60,  # 成就进度与领取检查间隔
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
     "auto_open_panel": False,  # run 模式是否自动打开浏览器面板（双击 exe 走原生窗口，不需要浏览器）
@@ -228,6 +476,8 @@ STATE: dict[str, Any] = {
     "game_running": False,
     "automation": True,
     "restarts": 0,
+    "achievements": {},
+    "achievement_pending": "",
 }
 
 
@@ -1615,6 +1865,18 @@ class Automation:
         self._equip_fail_counts: dict[str, int] = {}
         self._equip_skip_until: dict[str, float] = {}
         self._last_inject_at = 0.0
+        self.last_achievement_check = 0.0
+        self._ach_pending = ""
+        self._ach_pending_at = 0.0
+        self._ach_failed_until: dict[str, float] = {}
+        self._ach_meta_logged = False
+        self._ach_missing_logged = False
+        self._steam_seen: set[str] | None = None
+        self._ach_home_at = 0.0
+        self._ach_open_at = 0.0
+        self._ach_trip_started = 0.0
+        self._ach_hud_opened = False
+        self._ach_force_claim = False
         self._last_guild_upgrade_check = 0.0
         self._last_mail_check = 0.0
         self._mail_path = ""
@@ -1895,6 +2157,10 @@ class Automation:
 
             # 难度：检测变化并清理旧难度缓存；满足条件自动切更高难度
             self.tick_difficulty(bridge, rules, status)
+            # 成就称号：同步进度 / 自动领取已达成的称号（永久属性加成）
+            if self.tick_achievements(bridge, rules):
+                self._refresh_inventories(bridge)
+                return
 
             # 先看公会契约：它决定当前要刷哪个指定关卡（击杀任务），
             # 也决定后面卖装备/分解/博物馆/推图/经验重测的需求
@@ -2025,6 +2291,185 @@ class Automation:
                         path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             except (OSError, ValueError):
                 pass
+
+    def _close_achievements_hud(self, bridge: Bridge) -> None:
+        if not self._ach_hud_opened:
+            return
+        self._ach_hud_opened = False
+        try:
+            bridge.call("callnode", path="/root/IslaViva/AchievementsHUD",
+                        method="close", args=[])
+        except BridgeError:
+            pass
+
+    def tick_achievements(self, bridge: Bridge, rules: dict[str, Any],
+                          force: bool = False, manual: bool = False) -> bool:
+        """同步成就称号进度与 Steam 成就，并自动领取已达成的称号。
+
+        游戏里成就称号要手动在城镇打开「成就」界面点击领取（打开界面后
+        WeeklyRanking 才会真正把请求发出去）；这里走游戏自己的
+        WeeklyRanking.claim_achievement(id) 服务端流程。
+        返回 True 表示正在回城/打开界面/等服务端确认，本轮先别开局。
+        """
+        now = time.time()
+        meta = achievement_metadata()
+        if meta.get("error"):
+            if not self._ach_meta_logged:
+                self._ach_meta_logged = True
+                log_line("读取成就数据失败：" + str(meta.get("error")))
+            return False
+        if manual:
+            self._ach_force_claim = True
+            force = True
+
+        # 1) 跟踪上一次提交的领取请求（服务端处理约 2~8 秒）
+        if self._ach_pending:
+            pending = self._ach_pending
+            res = bridge.call("callnode", path="/root/WeeklyRanking",
+                              method="achievement_ids", args=[])
+            owned_ids = res.get("result") if isinstance(res.get("result"), list) else []
+            busy = bool(bridge.call("callnode", path="/root/WeeklyRanking",
+                                    method="busy", args=[]).get("result"))
+            if pending in owned_ids:
+                row = meta["titles"].get(pending) or {}
+                name = row.get("name") or pending
+                bonus = row.get("bonus_text") or ""
+                log_line("成就称号已领取：%s%s" % (name, ("（%s）" % bonus) if bonus else ""))
+                self._ach_pending = ""
+                STATE["achievement_pending"] = ""
+                self._ach_trip_started = now
+                self.last_achievement_check = 0.0
+                # 继续往下扫描：界面还开着，有下一个可领的接着领
+            elif now - self._ach_pending_at > 25 and not busy:
+                row = meta["titles"].get(pending) or {}
+                name = row.get("name") or pending
+                log_line("成就称号领取未确认：%s（稍后再试）" % name)
+                self._ach_failed_until[pending] = now + 600
+                self._ach_pending = ""
+                STATE["achievement_pending"] = ""
+                self._ach_trip_started = 0.0
+                self._ach_force_claim = False
+                self.last_achievement_check = 0.0
+                self._close_achievements_hud(bridge)
+                return False
+            else:
+                return True
+
+        active_trip = bool(self._ach_trip_started)
+        interval = float(rules.get("achievement_check_interval_seconds", 60) or 60)
+        if (not force and not active_trip and self.last_achievement_check
+                and now - self.last_achievement_check < interval):
+            return False
+        self.last_achievement_check = now
+
+        state_res = bridge.call("node", path="/root/WeeklyRanking", prop="state")
+        if not state_res.get("ok"):
+            if not self._ach_missing_logged:
+                self._ach_missing_logged = True
+                log_line("当前游戏版本没有成就系统（/root/WeeklyRanking 不存在）")
+            STATE["achievements"] = {"available": False, "error": "no achievement system"}
+            return False
+        state = state_res.get("value") if isinstance(state_res.get("value"), dict) else {}
+        progress = state.get("achievement_progress") or {}
+        owned_res = bridge.call("callnode", path="/root/WeeklyRanking",
+                                method="achievement_ids", args=[])
+        owned_ids = owned_res.get("result") if isinstance(owned_res.get("result"), list) else []
+        bonus_res = bridge.call("callnode", path="/root/WeeklyRanking",
+                                method="achievement_points", args=[])
+        bonuses = bonus_res.get("result") if isinstance(bonus_res.get("result"), dict) else {}
+        steam_res = bridge.call("node", path="/root/HeroState", prop="achievement_progress")
+        steam_progress = steam_res.get("value") if isinstance(steam_res.get("value"), dict) else {}
+
+        data = build_achievement_state(progress, owned_ids, bonuses, steam_progress,
+                                       self._ach_pending)
+        STATE["achievements"] = data
+        if data.get("available"):
+            done_steam = {i["id"] for i in data["steam"]["items"] if i["done"]}
+            if self._steam_seen is None:
+                self._steam_seen = done_steam
+            else:
+                new_ids = done_steam - self._steam_seen
+                if new_ids:
+                    for item in data["steam"]["items"]:
+                        if item["id"] in new_ids:
+                            log_line("Steam 成就解锁：%s（%s）"
+                                     % (item["name"], item.get("desc") or item["id"]))
+                    self._steam_seen = done_steam
+
+        want = (manual or self._ach_force_claim
+                or bool(rules.get("auto_claim_achievements", True)))
+        if not want:
+            self._ach_trip_started = 0.0
+            self._close_achievements_hud(bridge)
+            return False
+        claimable = [c for c in (data.get("claimable") or [])
+                     if self._ach_failed_until.get(c["id"], 0.0) <= now]
+        if not claimable:
+            self._ach_force_claim = False
+            self._ach_trip_started = 0.0
+            self._close_achievements_hud(bridge)
+            return False
+        pick = claimable[0]
+        if self._ach_trip_started == 0.0:
+            self._ach_trip_started = now
+        elif now - self._ach_trip_started > 90:
+            self._ach_failed_until[pick["id"]] = now + 600
+            log_line("成就称号领取超时：%s（稍后再试）" % pick["name"])
+            self._ach_trip_started = 0.0
+            self._ach_force_claim = False
+            self.last_achievement_check = 0.0
+            self._close_achievements_hud(bridge)
+            return False
+
+        # 2) 领取需要城镇 + 打开「成就」界面：先回城
+        stage_info = bridge.call("stage")
+        active_level = int(stage_info.get("active_level") or 0)
+        town = bridge.call("call", method="constellation_in_town").get("result") is True
+        if active_level > 0 or not town:
+            if now - self._ach_home_at >= 10:
+                self._ach_home_at = now
+                log_line("成就称号可领取：%s（%s），先回城领取"
+                         % (pick["name"], pick.get("bonus_text") or "属性加成"))
+                bridge.call("home")
+            return True
+
+        hud_open = bridge.call("node", path="/root/IslaViva/AchievementsHUD",
+                               prop="is_open").get("value") is True
+        if not hud_open:
+            if now - self._ach_open_at >= 5:
+                self._ach_open_at = now
+                bridge.call("callnode", path="/root/IslaViva/AchievementsHUD",
+                            method="open", args=[])
+            time.sleep(0.3)
+            hud_open = bridge.call("node", path="/root/IslaViva/AchievementsHUD",
+                                   prop="is_open").get("value") is True
+            if hud_open:
+                self._ach_hud_opened = True
+            else:
+                return True
+        if bool(bridge.call("callnode", path="/root/WeeklyRanking",
+                            method="busy", args=[]).get("result")):
+            return True
+        res = bridge.call("callnode", path="/root/WeeklyRanking",
+                          method="claim_achievement", args=[pick["id"]])
+        if res.get("ok"):
+            self._ach_pending = pick["id"]
+            self._ach_pending_at = now
+            STATE["achievement_pending"] = pick["id"]
+            data["pending"] = pick["id"]
+            for item in data.get("titles", []):
+                if item.get("id") == pick["id"]:
+                    item["pending"] = True
+            log_line("成就称号可领取：%s（%s），已请求领取"
+                     % (pick["name"], pick.get("bonus_text") or "属性加成"))
+            return True
+        self._ach_failed_until[pick["id"]] = now + 600
+        self._ach_trip_started = 0.0
+        self._ach_force_claim = False
+        self._close_achievements_hud(bridge)
+        log_line("成就称号领取失败：%s：%s"
+                 % (pick["name"], res.get("error") or "未知错误"))
+        return False
 
     def tick_difficulty(self, bridge: Bridge, rules: dict[str, Any],
                         status: dict[str, Any]) -> None:
@@ -4790,6 +5235,7 @@ th{color:var(--muted);font-weight:600;font-size:11px}
   <button class="tab" data-tab="automation">自动化设置</button>
   <button class="tab" data-tab="gear">背包与仓库</button>
   <button class="tab" data-tab="museum">博物馆 · 狩猎</button>
+  <button class="tab" data-tab="achievements">成就</button>
   <button class="tab" data-tab="logs">日志</button>
   <button class="tab" data-tab="about">反馈</button>
   <span id="monitor">● 运行中</span>
@@ -4897,6 +5343,7 @@ th{color:var(--muted);font-weight:600;font-size:11px}
     <div class="field-grid">
       <label class="field">公会升级检查间隔（秒）<input type="number" id="guild_upgrade_interval_seconds" min="10"></label>
       <label class="field">邮箱检查间隔（秒）<input type="number" id="mail_check_interval_seconds" min="30"></label>
+      <label class="field">成就检查间隔（秒）<input type="number" id="achievement_check_interval_seconds" min="15"></label>
       <label class="field">博物馆预留展品数<input type="number" id="museum_reserve_orders" min="0"></label>
     </div>
     <div class="footnote">规则保存在 %LOCALAPPDATA%\\MiniLegendsIdleAssistant\\config\\rules.json；修改后立即写入。</div>
@@ -4934,6 +5381,25 @@ th{color:var(--muted);font-weight:600;font-size:11px}
       <div class="panel-title">自动狩猎 <small>图鉴升阶加成</small></div>
       <div id="hunt"></div>
     </div>
+  </div>
+</section>
+<!-- ============ 成就 ============ -->
+<section class="page" id="page-achievements" hidden>
+  <div class="page-heading">
+    <div><h1>成就系统</h1><p>自动领取已达成的成就称号（永久叠加、全账号生效），并展示 Steam 成就进度。</p></div>
+    <div class="heading-actions">
+      <button class="btn" onclick="act('claim_achievements')">立即检查并领取</button>
+      <button class="btn gold" onclick="saveRules()">保存规则</button>
+    </div>
+  </div>
+  <div class="metrics" id="ach-metrics"></div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+    <div class="panel"><div class="panel-title">可领取称号 <small id="ach-ready-text"></small></div><div id="ach-ready"></div></div>
+    <div class="panel"><div class="panel-title">进行中 <small>进度最接近的成就</small></div><div id="ach-progress"></div></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+    <div class="panel"><div class="panel-title">称号分组 <small id="ach-group-text"></small></div><div id="ach-groups"></div></div>
+    <div class="panel"><div class="panel-title">Steam 成就 <small id="steam-count"></small></div><div id="steam-list" style="max-height:340px;overflow:auto"></div></div>
   </div>
 </section>
 <!-- ============ 日志 ============ -->
@@ -4999,6 +5465,7 @@ function buildSwitchCards(){
     ['auto_guild_task','公会任务自动前往','公会指定关卡击杀任务自动去做'],
     ['auto_guild_upgrade','公会能力自动升级','用公会代币自动点满能力升级'],
     ['auto_mail_claim','邮箱定时领取','定期刷新邮箱并领取未领附件'],
+    ['auto_claim_achievements','成就称号自动领取','达成条件后自动领取永久叠加的属性加成'],
     ['auto_museum','自动博物馆点亮','自动捐赠可点亮展品'],
     ['auto_museum_upgrade','博物馆自动强化','花资源强化到门槛再点亮（默认关）'],
     ['respect_loot_filter','遵守游戏筛选','只分解游戏筛选设为分解的物品'],
@@ -5037,7 +5504,7 @@ function bindAllFields(){
     ['material_keep_common','int'],['material_keep_uncommon','int'],['material_keep_rare','int'],
     ['equip_min_gain','float'],['equip_power_tolerance_pct','float'],
     ['guild_upgrade_interval_seconds','float'],['mail_check_interval_seconds','float'],
-    ['museum_reserve_orders','int']]) bindField(k,k,kind);
+    ['achievement_check_interval_seconds','int'],['museum_reserve_orders','int']]) bindField(k,k,kind);
 }
 async function saveRules(silent){
   const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'save',rules:rules})});
@@ -5139,7 +5606,7 @@ async function refresh(){
   lastState=d;
   const nr=d.rules||{};
   for(const k in nr){ if(!isRecent(k)) rules[k]=nr[k]; else if(!(k in rules)) rules[k]=nr[k]; }
-  const st=d.status||{}, stage=d.stage||{};
+  const st=d.status||{}, stage=d.stage||{}, ach=d.achievements||{};
   pill('b-game', d.game_running?'on':'off', d.game_running?'游戏运行中':'游戏未运行');
   pill('b-link', d.connected?'on':'wait', d.connected?'bridge 已连接':'bridge 未连接');
   pill('b-auto', d.paused?'wait':(d.automation?'on':'off'), d.paused?'已暂停':(d.automation?'自动化运行中':'自动化已暂停'));
@@ -5164,6 +5631,7 @@ async function refresh(){
     ['仓库',(st.storage_used||0)+'/'+(st.storage_cap||0),'容量'],
     ['占用率',occ.toFixed(1)+'%','阈值 '+Math.round((rules.occupancy_threshold||0.8)*100)+'%'],
     ['当前关卡',stage.current||'—','最高已通 '+(stage.highest_cleared!=null?stage.highest_cleared:'—')],
+    ['成就称号',(ach.total?((ach.owned||0)+'/'+ach.total):'—'),'可领 '+((ach.claimable||[]).length)+' 个'],
     ['运行时长',up>=60?Math.floor(up/60)+' 时 '+(up%60)+' 分':up+' 分','本次会话'],
   ].map(([k,v,s])=>'<div class="metric"><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong><small>'+esc(s)+'</small></div>').join('');
   document.getElementById('stats').innerHTML=[['锻造石',matTxt],['物品总数',liveN]].map(([k,v])=>'<div class="kv"><span>'+k+'</span><span>'+esc(v)+'</span></div>').join('');
@@ -5196,6 +5664,37 @@ async function refresh(){
     '<div class="kv"><span>前往关卡</span><span>'+(h.stage||'—')+'</span></div>'+
     '<div class="kv"><span>自动狩猎</span><span>'+(rules.auto_hunt?'开启':'关闭')+'</span></div>'+
     '<div class="footnote">图鉴按物种累计击杀数升阶，提供伤害/生命/防御/金币/掉落/经验等永久加成。</div>';
+  const achEl=document.getElementById('ach-metrics');
+  if(achEl){
+    if(!ach.available || !ach.total){
+      achEl.innerHTML='<div class="hint">'+(ach.error?('读取成就失败：'+esc(ach.error)):'尚未同步成就数据')+'</div>';
+      ['ach-ready','ach-progress','ach-groups','steam-list'].forEach(id=>{const e=document.getElementById(id);if(e)e.innerHTML='';});
+    }else{
+      const pend=d.achievement_pending||ach.pending||'';
+      const claim=ach.claimable||[];
+      achEl.innerHTML=[
+        ['称号已领取',(ach.owned||0)+' / '+ach.total,'共 '+ach.total+' 个成就称号'],
+        ['可领取称号',claim.length,rules.auto_claim_achievements===false?'自动领取已关闭':'自动领取已开启'],
+        ['称号加成总计',ach.bonuses_text||'—','永久叠加 · 全账号生效'],
+        ['Steam 成就',ach.steam.done+' / '+ach.steam.total,'解锁后由游戏自动同步'],
+      ].map(([k,v,s])=>'<div class="metric"><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong><small>'+esc(s)+'</small></div>').join('');
+      const readyEl=document.getElementById('ach-ready');
+      const rt=document.getElementById('ach-ready-text');
+      if(rt) rt.textContent=claim.length?('可领 '+claim.length+' 个'):'暂无';
+      if(readyEl) readyEl.innerHTML=claim.length?claim.map(c=>'<div class="kv"><span>'+esc(c.name)+' <small style="color:var(--muted)">'+esc(c.group_name)+'</small></span><span>'+esc(c.requirement)+' · '+esc(c.bonus_text)+(pend===c.id?' · 领取中…':'')+'</span></div>').join(''):'<div class="hint">当前没有可领取的称号。'+(rules.auto_claim_achievements?'已开启自动领取，达成后会在这里出现并自动领取。':'')+'</div>';
+      const progEl=document.getElementById('ach-progress');
+      const prog=ach.in_progress||[];
+      if(progEl) progEl.innerHTML=prog.length?prog.map(t=>'<div class="kv"><span>'+esc(t.name)+' <small style="color:var(--muted)">'+esc(t.group_name)+'</small></span><span>'+esc(t.requirement)+' · '+esc(t.cur_text)+'/'+esc(t.target_text)+'</span></div><div class="bar" style="height:4px;margin:0 0 6px"><i style="width:'+Math.max(0,Math.min(100,t.percent||0))+'%"></i></div>').join(''):'<div class="hint">暂无进行中的成就</div>';
+      const grpEl=document.getElementById('ach-groups');
+      const gt=document.getElementById('ach-group-text');
+      if(gt) gt.textContent='已领取 '+(ach.owned||0)+' / '+ach.total;
+      if(grpEl) grpEl.innerHTML=(ach.groups||[]).map(g=>'<div class="kv"><span>'+esc(g.name)+'</span><span>已领 '+g.owned+' / '+g.total+(g.claimable?(' · 可领 '+g.claimable):'')+'</span></div>').join('')+'<div class="footnote">领取称号后，增益永久叠加，全账号生效，无需展示称号。</div>';
+      const steamEl=document.getElementById('steam-list');
+      const sct=document.getElementById('steam-count');
+      if(sct) sct.textContent=ach.steam.done+' / '+ach.steam.total;
+      if(steamEl) steamEl.innerHTML=(ach.steam.items||[]).map(a=>'<div class="kv" style="'+(a.done?'opacity:.55':'')+'"><span title="'+esc(a.id)+'">'+(a.done?'✓ ':'○ ')+esc(a.name)+'</span><span style="text-align:right;max-width:60%">'+esc(a.desc)+'</span></div>').join('');
+    }
+  }
   const ev=d.events||[];
   const filt=(document.getElementById('log-filter')||{}).value||'';
   const shown=filt?ev.filter(l=>l.indexOf(filt)>=0):ev;
@@ -5219,7 +5718,7 @@ async function refresh(){
   for(const k of ['rarity_cap','keep_rarity','trigger','sell_rarity']){
     const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=rules[k];
   }
-  for(const k of ['lock_stage','xp_farm_stage','gold_farm_stage','defeat_back_after','push_retry_minutes','push_retry_power_gain','push_stall_minutes','xp_bench_seconds','gold_bench_seconds','occupancy_threshold','batch_size','sell_interval_seconds','material_keep_common','material_keep_uncommon','material_keep_rare','equip_min_gain','equip_power_tolerance_pct','guild_upgrade_interval_seconds','mail_check_interval_seconds','museum_reserve_orders']){
+  for(const k of ['lock_stage','xp_farm_stage','gold_farm_stage','defeat_back_after','push_retry_minutes','push_retry_power_gain','push_stall_minutes','xp_bench_seconds','gold_bench_seconds','occupancy_threshold','batch_size','sell_interval_seconds','material_keep_common','material_keep_uncommon','material_keep_rare','equip_min_gain','equip_power_tolerance_pct','guild_upgrade_interval_seconds','mail_check_interval_seconds','achievement_check_interval_seconds','museum_reserve_orders']){
     const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=(rules[k]==null?'':rules[k]);
   }
   const ch=document.getElementById('chip-hunt'); if(ch) ch.classList.toggle('on',!!rules.auto_hunt);
@@ -5317,6 +5816,8 @@ def panel_state() -> dict[str, Any]:
         "bag": STATE.get("bag") or [],
         "storage": STATE.get("storage") or [],
         "hunt": STATE.get("hunt") or {},
+        "achievements": STATE.get("achievements") or {},
+        "achievement_pending": STATE.get("achievement_pending") or "",
         "events": STATE.get("events") or [],
         "last_error": STATE.get("last_error", ""),
         "uptime": int(time.time() - STATE.get("started_at", time.time())),
@@ -5432,6 +5933,12 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
             if res.get("ok"):
                 log_line(f"切到关卡 {stage}")
             return res
+        if action == "claim_achievements":
+            auto = CURRENT_AUTO
+            if auto is None:
+                return {"ok": False, "error": "自动化尚未启动"}
+            auto.tick_achievements(bridge, rules, force=True, manual=True)
+            return {"ok": True, "achievements": STATE.get("achievements") or {}}
         if action == "lock_stage":
             stage = int(req.get("stage", 0))
             rules["lock_stage"] = stage
