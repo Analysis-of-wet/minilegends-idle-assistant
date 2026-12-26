@@ -1647,6 +1647,19 @@ class Automation:
         if running:
             self.dead_since = 0.0
             return
+        # 游戏不在了：任何重测子进程（经验/金币关）都已经没意义，立刻中止并记失败冷却；
+        # 否则它们的“暂停游戏”状态会让主循环卡在暂停分支，游戏永远不重启
+        if self.bench_proc is not None or self.gold_bench_proc is not None:
+            had_xp = self.bench_proc is not None
+            had_gold = self.gold_bench_proc is not None
+            self.abort_bench_processes("游戏进程不在了，已中止进行中的重测")
+            try:
+                if had_xp:
+                    self._finish_xp_bench(-1, self.rules)
+                if had_gold:
+                    self._finish_gold_bench(-1, self.rules)
+            except Exception:
+                pass
         now = time.time()
         if self.dead_since == 0.0:
             self.dead_since = now
@@ -4629,7 +4642,9 @@ def automation_loop(auto: Automation, stop: threading.Event, interval: float) ->
             log_line("退出助手")
             stop.set()
             break
-        if not STATE.get("paused"):
+        # 只要不是用户在面板上手动暂停，即使游戏侧 paused=True（重测子进程会临时暂停
+        # 游戏）也要守护游戏进程：游戏崩了/退出了必须自动重启，否则会永久卡住
+        if not user_paused():
             auto.supervise_game()
         try:
             auto.tick()
