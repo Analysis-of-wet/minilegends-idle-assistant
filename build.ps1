@@ -12,11 +12,11 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File build.ps1
-    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.21
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.22
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.21",
+    [string]$Version = "0.4.22",
     [switch]$SkipClean
 )
 
@@ -57,6 +57,7 @@ try {
         '--hidden-import', 'webview.platforms.edgechromium',
         '--hidden-import', 'webview.platforms.win32',
         '--hidden-import', 'clr',
+        '--add-data', ((Join-Path $Root 'assets\panel_icons') + ';assets\panel_icons'),
         (Join-Path $Root 'mli_assistant.py')
     )
     python -m PyInstaller @assistantArgs

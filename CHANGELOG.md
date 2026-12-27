@@ -6,6 +6,18 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.22 — 修复面板物品图标 404；补齐新版材料图标并内置图标资源
+
+- **修复背包/仓库图标全部不显示**：打包版把 `assets/panel_icons` 直接内置进
+  `MLIAssistant.exe`（PyInstaller `--add-data`），`panel_icons_dir()` 优先读 exe 内置资源；
+  从 `dist\_exe` 等没有 assets 目录的位置启动时也能正常提供图集，不再全部 404
+- **补齐游戏 1.1.6 新材料的图标**：从游戏内导出新增的 7 个材料模板图标
+  （`gold_key`、`socket_gem_damage_t1`、`socket_gem_experience_t2`、
+  `socket_gem_movement_speed_t1`、`socket_gem_penetration_t1`、
+  `socket_gem_shield_t2`、`socket_gem_shield_t3`），重建材料图集（30 个模板、8 列 4 行）
+- **材料图集尺寸自适应**：前端按 `material_tiles.json` 条数动态计算 `background-size` 高度，
+  以后新增材料模板无需改 CSS
+
 ## v0.4.21 — 适配游戏 1.1.6（build 27691590）；加速注入状态检查与修正启动提示
 
 - **适配游戏 1.1.6**（build 27691590）：Steam 更新覆盖 pck/exe 后，助手会自动刷新备份、

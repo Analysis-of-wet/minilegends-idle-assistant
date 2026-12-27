@@ -574,12 +574,21 @@ def load_gold_bench_meta() -> dict[str, Any]:
 
 
 def panel_icons_dir() -> Path:
-    """物品图标图集目录（随 exe 放在同级 assets/panel_icons，或运行时目录）。"""
-    base = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-    cand = base / "assets" / "panel_icons"
-    if cand.is_dir():
-        return cand
-    return runtime_dir() / "panel_icons"
+    """物品图标图集目录（打包版优先用 exe 内置资源，其次同级 assets，最后运行时目录）。"""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            candidates.append(Path(meipass) / "assets" / "panel_icons")
+        base = Path(sys.executable).resolve().parent
+    else:
+        base = Path(__file__).resolve().parent
+    candidates.append(base / "assets" / "panel_icons")
+    candidates.append(runtime_dir() / "panel_icons")
+    for cand in candidates:
+        if (cand / "tiles.json").is_file() and (cand / "material_tiles.json").is_file():
+            return cand
+    return candidates[0]
 
 
 def difficulty_state_file() -> Path:
@@ -5567,7 +5576,8 @@ function tileStyle(it){
   if(tpl in MTILES){
     const idx=Number(MTILES[tpl])||0;
     const col=idx%8, row=Math.floor(idx/8);
-    return "background-image:url('/assets/panel_icons/material_sheet.webp');background-position:-"+(col*34)+"px -"+(row*34)+"px;background-size:272px 102px";
+    const mrows=Math.max(1,Math.ceil(Object.keys(MTILES).length/8));
+  return "background-image:url('/assets/panel_icons/material_sheet.webp');background-position:-"+(col*34)+"px -"+(row*34)+"px;background-size:272px "+(mrows*34)+"px";
   }
   return '';
 }
