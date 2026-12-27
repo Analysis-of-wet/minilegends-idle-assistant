@@ -6,6 +6,27 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.24 — 修复自动换装：Steam 装备异步等待、双饰品槽比较与失败重试
+
+- **修复 Steam 来源装备换装被误判失败**：游戏 1.1.6 中 `HeroState.equip`/界面换装对
+  `server_steam` 装备是异步服务端动作，实测约 5 秒才回写 `equipment`；之前直接/界面路径
+  只等 1~4 秒就判“未生效”，还会调用 `unequip` 兜底（它返回 true 也只是排队，网络慢时
+  槽位不动或留下错误队列）。现在直接换装等 2 秒后走背包界面「选中 → `_equip_selected`」
+  并轮询最多 20 秒；移除 `unequip` 兜底；失败按 60/120 秒重试，连续 3 次才冷却 30 分钟
+- **修复双耳环/戒指槽位比较错误**：bridge `_gear()` 之前用
+  `combat_power_comparison(view, ctx)`（自动挑最优槽）评估两个槽，earring_1/earring_2
+  会得到同一个候选和同一个增益，导致把只适合耳环 1 的装备当耳环 2 候选去换；现在改用
+  `combat_power_details(view, slot)` 按槽位分别计算，只有真正提升该槽才列入候选，
+  `equipped_power` 显示当前总战力
+- **bridge 脚本版本自动更新**：新增 `pck_bridge_current` 比对 pck 内
+  `live_sync_bridge.gd` 的 md5 与内置脚本；脚本有变化时 `MLIPackTool` 自动从官方备份
+  重建 pck，助手 `bridge_installed()` 也会要求脚本匹配并触发重新注入
+- **背包界面路径兼容 1.1.6**：打开背包界面会轮询等 `is_open` 真正变 true（`toggle()` 是
+  异步展开），并优先走 `_select_inventory` → `_equip_selected`（与玩家手动点“装备”一致）；
+  手动「立即换装」按钮也复用这套流程
+- 已实测：Steam 史诗耳环换到 earring_1 后约 4.8 秒生效，总战力 164,500 → 183,122；
+  双饰品槽不再重复报同一候选
+
 ## v0.4.23 — 修复博物馆捐赠卡住：按物品冷却并自动换同订单其他候选
 
 - **修复博物馆捐赠因单个旧物品回执失效而卡住**：之前 `museum_scan` 选第一个候选，

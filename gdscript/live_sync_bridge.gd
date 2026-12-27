@@ -535,6 +535,11 @@ func _gear() -> Dictionary:
 	var eq := equipped as Dictionary
 	var player_level := int(_hero.get("level"))
 	var ctx = _hero.call("combat_power_context")
+	var base_total := 0.0
+	if typeof(ctx) == TYPE_DICTIONARY:
+		var cur_info = (ctx as Dictionary).get("current", {})
+		if typeof(cur_info) == TYPE_DICTIONARY:
+			base_total = float((cur_info as Dictionary).get("total", 0.0))
 	var bag := _inventory()
 
 	var slots: Array = []
@@ -575,18 +580,13 @@ func _gear() -> Dictionary:
 	for kind in slots:
 		var cur_id := str(eq.get(kind, ""))
 		var cur_item = inst.get(cur_id, {})
-		var cur_power := 0.0
-		if cur_id != "":
-			var cur_cmp := _compare(cur_item, kind, ctx)
-			if not cur_cmp.is_empty():
-				cur_power = float(cur_cmp.get("total", 0.0))
+		var cur_power := base_total if cur_id != "" else 0.0
 		var cur_name := ""
 		if typeof(cur_item) == TYPE_DICTIONARY:
 			cur_name = _cn(str((cur_item as Dictionary).get("name", "")))
 		var empty_slot := cur_id == ""
 		var best := {}
 		var best_delta := 0.0
-		var best_score := 0.0
 		for i in range(bag.size()):
 			var id := str(bag[i])
 			if id == "" or id == cur_id or not inst.has(id):
@@ -617,32 +617,18 @@ func _gear() -> Dictionary:
 				continue
 			if not BASE_SLOTS.has(kind) and not bool(_hero.call("can_equip_accessory", item, kind)):
 				continue
-			if empty_slot:
-				var det = _hero.call("combat_power_details", item, kind)
-				var score := 0.0
-				if typeof(det) == TYPE_DICTIONARY:
-					score = float((det as Dictionary).get("total", 0.0))
-				if score > best_score:
-					best_score = score
-					best_delta = score
-					best = {"slot": i, "id": id, "power": score, "delta": score,
-							"rarity": str(d.get("rarity", "")),
-							"rarity_cn": _cn(str(d.get("rarity", ""))),
-							"name": str(d.get("name", "")),
-							"name_cn": _cn(str(d.get("name", ""))), "empty_slot": true}
-			else:
-				var cmp := _compare(item, kind, ctx)
-				if cmp.is_empty():
-					continue
-				var delta := float(cmp.get("delta", 0.0))
-				if delta > best_delta:
-					best_delta = delta
-					best = {"slot": i, "id": id, "power": float(cmp.get("total", 0.0)),
-							"delta": delta, "rarity": str(d.get("rarity", "")),
-							"rarity_cn": _cn(str(d.get("rarity", ""))),
-							"name": str(d.get("name", "")),
-							"name_cn": _cn(str(d.get("name", ""))),
-							"empty_slot": false}
+			var scmp := _slot_compare(item, kind, ctx, base_total)
+			if scmp.is_empty():
+				continue
+			var delta := float(scmp.get("delta", 0.0))
+			if delta > best_delta:
+				best_delta = delta
+				best = {"slot": i, "id": id, "power": float(scmp.get("total", 0.0)),
+						"delta": delta, "rarity": str(d.get("rarity", "")),
+						"rarity_cn": _cn(str(d.get("rarity", ""))),
+						"name": str(d.get("name", "")),
+						"name_cn": _cn(str(d.get("name", ""))),
+						"empty_slot": empty_slot}
 		out.append({
 			"kind": kind,
 			"kind_cn": _slot_cn(kind),
@@ -820,6 +806,23 @@ func _compare(item, kind: String, ctx) -> Dictionary:
 	if typeof(cmp) == TYPE_DICTIONARY:
 		return cmp
 	return {}
+
+
+# Per-slot comparison: combat_power_comparison() picks the best accessory
+# slot automatically, so comparing an earring for both earring_1 and
+# earring_2 reported the same gain on both slots. combat_power_details(view,
+# slot) evaluates replacing exactly that slot.
+func _slot_compare(item, kind: String, ctx, base_total: float) -> Dictionary:
+	if typeof(item) != TYPE_DICTIONARY:
+		return {}
+	var view = _hero.call("effective_item_view", item)
+	if view == null:
+		view = item
+	var det = _hero.call("combat_power_details", view, kind)
+	if typeof(det) != TYPE_DICTIONARY:
+		return {}
+	var total := float((det as Dictionary).get("total", 0.0))
+	return {"delta": total - base_total, "slot": kind, "total": total}
 
 
 # Temporary introspection helper: dumps the signatures of the game scripts

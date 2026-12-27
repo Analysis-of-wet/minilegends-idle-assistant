@@ -356,6 +356,22 @@ def is_injected(path: str) -> bool:
     return pck_has_bridge(path)
 
 
+def pck_bridge_current(path, script_bytes=None):
+    """True when the pack's live_sync_bridge.gd matches the bundled script."""
+    try:
+        target = script_bytes
+        if target is None:
+            target = open(_script_source(), "rb").read()
+        md5 = hashlib.md5(target).digest()
+        info = read_pck(path)
+        for entry in info["entries"]:
+            if entry["path"] == NEW_SCRIPT:
+                return bytes(entry["md5"]) == md5
+    except BaseException:
+        return False
+    return False
+
+
 # --------------------------------------------------- exe content-check bypass
 
 ERROR_TEXT = b"Mini Legends content does not match the installed build."
@@ -612,9 +628,13 @@ def main():
             return 1
     if not ensure_exe_patch():
         return 1
-    if is_injected(PCK):
-        print("pck already injected -> DONE")
+    script_src = _script_source()
+    script_bytes = open(script_src, "rb").read()
+    if is_injected(PCK) and pck_bridge_current(PCK, script_bytes):
+        print("pck already injected and bridge up to date -> DONE")
         return 0
+    if is_injected(PCK):
+        print("bridge script changed -> rebuilding pack from backup")
     src = BAK
     exe_path = os.path.join(game_dir, "MiniLegendsIdle.exe")
     print(f"source: {src} ({os.path.getsize(src)} bytes)")
@@ -626,9 +646,6 @@ def main():
     enc_dir = bool(pack_flags & PACK_DIR_ENCRYPTED)
     print(f"entries={len(entries)} file_base={file_base} pack_ver={pack_ver} "
           f"flags={pack_flags} encrypted_dir={enc_dir} key={'yes' if key else 'no'}")
-
-    script_src = _script_source()
-    script_bytes = open(script_src, "rb").read()
     print(f"script: {len(script_src)} ({len(script_bytes)} bytes)")
 
     with open(src, "rb") as f:

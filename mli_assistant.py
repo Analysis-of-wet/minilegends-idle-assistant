@@ -3598,12 +3598,13 @@ class Automation:
             k = f"{best.get('kind')}:{best.get('id')}"
             n = self._equip_fail_counts.get(k, 0) + 1
             self._equip_fail_counts[k] = n
-            if n >= 2:
+            if n >= 3:
                 self._equip_skip_until[k] = now + 1800
                 self._equip_fail_counts.pop(k, None)
                 log_line(f"仓库装备切换连续 {n} 次未生效，暂停尝试 30 分钟（{best['id']}；{err}）")
             else:
-                log_line(f"仓库装备切换未生效（{n}/2：{err}）")
+                self._equip_skip_until[k] = now + 60 * n
+                log_line(f"仓库装备切换未生效（{n}/3：{err}），{60 * n} 秒后重试")
         return True
 
     def tick_guild(self, bridge: Bridge, rules: dict[str, Any]) -> None:
@@ -4587,22 +4588,33 @@ class Automation:
             if not was_open:
                 bridge.call("callnode", path=hud, method="toggle")
                 opened = True
-                time.sleep(1.2)
+                # 1.1.6 的 toggle() 是异步展开界面（返回 GDScriptFunctionState），
+                # 要等 is_open 真正变 true 再操作，否则内部快照还没刷新会没反应。
+                for _ in range(14):
+                    time.sleep(0.4)
+                    try:
+                        if bool(bridge.call("node", path=hud, prop="is_open").get("value")):
+                            break
+                    except BridgeError:
+                        pass
+            # 玩家手动点「装备」走的是先选中背包格、再触发 _equip_selected
             try:
-                bridge.call("callnode", path=hud, method="_equip_inventory", args=[slot, kind])
+                bridge.call("callnode", path=hud, method="_select_inventory", args=[slot])
+                time.sleep(0.5)
+                bridge.call("callnode", path=hud, method="_equip_selected")
             except BridgeError:
                 pass
-            for _ in range(6):
+            # Steam 在线库存物品的换装是异步服务端动作，实测约 5 秒才回写
+            # equipment；这里都等最多 20 秒再下结论，避免误判为“未生效”。
+            for _ in range(40):
                 time.sleep(0.5)
                 if _worn() == str(item_id):
                     return True
             try:
-                bridge.call("callnode", path=hud, method="_select_inventory", args=[slot])
-                time.sleep(0.4)
-                bridge.call("callnode", path=hud, method="_equip_selected")
+                bridge.call("callnode", path=hud, method="_equip_inventory", args=[slot, kind])
             except BridgeError:
                 pass
-            for _ in range(8):
+            for _ in range(12):
                 time.sleep(0.5)
                 if _worn() == str(item_id):
                     return True
@@ -4616,63 +4628,32 @@ class Automation:
 
     def _equip_with_intent(self, bridge: Bridge, slot: int, kind: str,
                            item_id: str, cur_id: str) -> tuple[bool, str]:
-        """换装：直接 HeroState.equip；失败时（典型是旧装备为 Steam 在线库存
-        物品带在线锁，equip() 返回 false）改用背包界面自己的
-        `_equip_inventory(index, kind)` —— 与玩家手动点“装备”完全一致（实测能
-        换下 Steam 在线锁护腿；界面没开时会先自动打开再操作，换完关回）。
-        再不行才兜底先 HeroState.unequip(kind) 等它异步生效后穿新装备。
-        失败尽量把旧装备穿回去。"""
+        """换装：本地/普通装备直接 HeroState.equip 很快生效；Steam 来源的
+        装备走背包界面（先选中再 _equip_selected，= 玩家手动点“装备”的同一条
+        路），并等待服务端异步确认（约 5 秒，最长等 20 秒）。
+
+        不再兜底调用 unequip：它和 equip 一样是异步服务端动作，网络/同步异常
+        时返回 true 也不代表已脱下，反而可能把槽位清空或留下重复队列。
+        """
         def _equipment() -> dict:
             return bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
 
-        def _bag_slot(iid: str) -> int | None:
-            bag = bridge.call("bag").get("items") or []
-            return next((int(x["slot"]) for x in bag if str(x.get("id")) == iid), None)
-
+        if str(_equipment().get(kind, "") or "") == str(item_id):
+            return True, ""
         try:
             res = bridge.call("equip", index=slot, kind=kind)
         except BridgeError as exc:
-            return False, str(exc)
-        time.sleep(1.0)
-        if str(_equipment().get(kind, "")) == str(item_id):
-            return True, ""
-        # 走背包界面自己的装备方法（真玩家点按钮走的同一条路）
-        if self._equip_via_inventory_ui(bridge, slot, kind, item_id):
-            return True, ""
-        if not cur_id or cur_id == item_id:
-            return False, str(res.get("error") or "未生效")
-        # 最后兜底：先脱下来再穿新装备（在线脱装是异步的，多等几秒）
-        try:
-            ures = bridge.call("call", method="unequip", args=[kind])
-        except BridgeError as exc:
-            return False, f"直接/界面换装失败；unequip 调用失败：{exc}"
-        for _ in range(10):
-            time.sleep(0.6)
-            if str(_equipment().get(kind, "") or "") == "":
-                break
-        if str(_equipment().get(kind, "") or "") != "":
-            return False, (f"直接/界面换装失败({res.get('error') or '未生效'})；"
-                           f"旧装备 unequip 未生效({ures.get('error') or ures.get('result')})")
-        new_slot = _bag_slot(item_id)
-        err = "新装备不在背包"
-        if new_slot is not None:
-            try:
-                r2 = bridge.call("equip", index=new_slot, kind=kind)
-            except BridgeError as exc:
-                r2 = {"ok": False, "error": str(exc)}
-            time.sleep(1.0)
+            res = {"ok": False, "error": str(exc)}
+        for _ in range(5):
+            time.sleep(0.4)
             if str(_equipment().get(kind, "")) == str(item_id):
                 return True, ""
-            err = str(r2.get("error") or "新装备 equip 未生效")
-        # 失败：尽量把旧装备穿回去，避免空槽
-        old_slot = _bag_slot(cur_id)
-        if old_slot is not None:
-            try:
-                bridge.call("equip", index=old_slot, kind=kind)
-                time.sleep(0.8)
-            except BridgeError:
-                pass
-        return False, f"先脱后装失败：{err}"
+        # 背包界面路径（Steam 在线库存装备的换装走游戏自己的异步确认流程）
+        if self._equip_via_inventory_ui(bridge, slot, kind, item_id):
+            return True, ""
+        detail = str(res.get("error") or "未生效")
+        return False, (f"直接换装未生效({detail})；背包界面换装尚未确认"
+                       "（可能是服务器连接异常，稍后重试）")
 
     def tick_equip(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         gear = bridge.call("gear")
@@ -4748,13 +4729,14 @@ class Automation:
                 if not ok:
                     n = self._equip_fail_counts.get(key, 0) + 1
                     self._equip_fail_counts[key] = n
-                    if n >= 2:
+                    if n >= 3:
                         self._equip_skip_until[key] = now + 1800
                         self._equip_fail_counts.pop(key, None)
                         log_line(f"自动装备 {pick['kind']} 连续 {n} 次未生效，暂停尝试 30 分钟"
                                  f"（{pick.get('id')}；{err}）")
                     else:
-                        log_line(f"自动装备 {pick['kind']} 未生效（{n}/2：{err}），稍后重试")
+                        self._equip_skip_until[key] = now + 60 * n
+                        log_line(f"自动装备 {pick['kind']} 未生效（{n}/3：{err}），{60 * n} 秒后重试")
                     continue
                 self._equip_fail_counts.pop(key, None)
                 self._equip_skip_until.pop(key, None)
@@ -6038,6 +6020,7 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
             gear = bridge.call("gear")
             picks = gear_suggestions(gear.get("gear", []), float(rules.get("equip_min_gain", 0.0)))
             done = []
+            auto = CURRENT_AUTO
             for pick in picks:
                 bag = bridge.call("bag").get("items") or []
                 slot = next((int(x["slot"]) for x in bag
@@ -6045,30 +6028,14 @@ def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any
                 if slot is None:
                     done.append({"kind": pick["kind"], "ok": False, "error": "新装备不在背包"})
                     continue
-                ok = False
-                try:
-                    res = bridge.call("equip", index=slot, kind=pick["kind"])
-                    time.sleep(0.8)
-                    eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
-                    ok = str(eq.get(pick["kind"], "")) == str(pick.get("id"))
-                    err = res.get("error")
-                except BridgeError as exc:
-                    err = str(exc)
-                if not ok:
-                    # 旧装备是 Steam 在线锁时，用背包界面自己的装备方法
-                    try:
-                        hits = bridge.call("tree", pattern="", depth=16).get("hits", [])
-                        hud = next((str(h.get("path") or "") for h in hits
-                                    if str(h.get("script") or "").endswith("inventory_hud.gd")), "")
-                        if hud:
-                            bridge.call("callnode", path=hud, method="_equip_inventory",
-                                        args=[slot, pick["kind"]])
-                            time.sleep(0.8)
-                            eq = bridge.call("node", path="/root/HeroState",
-                                             prop="equipment").get("value") or {}
-                            ok = str(eq.get(pick["kind"], "")) == str(pick.get("id"))
-                    except BridgeError:
-                        pass
+                if auto is not None:
+                    ok, err = auto._equip_with_intent(
+                        bridge, slot, str(pick["kind"]), str(pick.get("id")),
+                        str(pick.get("equipped_id") or ""))
+                    if not ok:
+                        err = err or "未生效"
+                else:
+                    ok, err = False, "自动化尚未启动"
                 done.append({"kind": pick["kind"], "ok": ok, "error": None if ok else err})
                 if ok:
                     log_line(f"手动换装 {pick['kind']} -> {pick['id']} (+{pick['gain']:.0f})")
@@ -6138,6 +6105,8 @@ def bridge_installed() -> bool:
     try:
         import mli_pck_patch as _pck
         if not _pck.pck_has_bridge(str(pck_path())):
+            return False
+        if not _pck.pck_bridge_current(str(pck_path())):
             return False
         return _pck.exe_patched(str(game_dir() / GAME_EXE))
     except BaseException:
