@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -361,8 +362,15 @@ DEFAULT_RULES: dict[str, Any] = {
     "museum_upgrade_max_stones": 60,    # 每轮强化预算（石头）
     "museum_upgrade_max_items": 1,      # 每轮最多强化几个展品
     "equip_min_gain": 0.0,   # 至少提升多少战力才换
-    "equip_smart": True,     # 战力不降但实际输出/被动明显更好的装备也自动换
-    "equip_power_tolerance_pct": 0.0,   # 智能换装允许的战力回撤比例（默认 0，绝不接受战力下降）
+    "equip_smart": True,     # 按当前角色总属性评估 DPS/EHP，综合更优就换（关闭则退回只看战力）
+    "equip_power_tolerance_pct": 0.0,   # 旧版智能换装允许的战力回撤比例（兼容保留）
+    "equip_eval_dps_weight": 0.75,        # DPS/EHP 综合评分里 DPS 权重
+    "equip_eval_ehp_weight": 0.25,        # DPS/EHP 综合评分里 EHP 权重
+    "equip_eval_min_score_gain_pct": 1.0, # 综合评分至少提升多少 % 才换
+    "equip_eval_min_dps_ratio": 0.98,     # 换装后 DPS 不低于当前的比例
+    "equip_eval_min_ehp_ratio": 0.85,     # 换装后 EHP 不低于当前的比例
+    "equip_eval_interval_seconds": 60,    # 重新扫描背包/仓库装备的间隔
+    "equip_eval_enemy_defense": 6000.0,   # 评估破甲时参考的敌人防御（当前关卡 7 约 6094）
     "auto_sell": True,       # 自动出售普通级装备卖钱（背包 + 仓库）
     "auto_clean_storage": True,  # 占用高时把仓库里低稀有度旧装备取出卖给商店腾出仓库
     "sell_rarity": "Common", # 出售到这一档（含）：默认只卖普通（Common）
@@ -1230,6 +1238,465 @@ def smart_bag_upgrades(bridge: Bridge, rules: dict[str, Any]) -> list[dict[str, 
     return out
 
 
+# ------------------------------------------------------- DPS/EHP 换装评估
+# 以下曲线与游戏内 res://gameplay/defense_curve.gd 的
+# player_damage_after_defense / damage_after_defense 一致（每 100 点防御采样，
+# 4000 以上固定 0.1 下限）。只用于预测换装后的输出/生存，不修改游戏数值。
+_PLAYER_DEF_CURVE = [
+    1.0, 0.94, 0.88, 0.8168, 0.7456, 0.7, 0.687136, 0.678048, 0.648265,
+    0.566071, 0.5, 0.470564, 0.443903, 0.419764, 0.397891, 0.37803,
+    0.359927, 0.343327, 0.327976, 0.313618, 0.3, 0.286517, 0.2728,
+    0.25895, 0.245067, 0.23125, 0.2176, 0.204217, 0.1912, 0.17865,
+    0.166667, 0.15535, 0.1448, 0.135117, 0.1264, 0.11875, 0.112267,
+    0.10705, 0.1032, 0.100817, 0.1,
+]
+_ENEMY_DEF_CURVE = [
+    1.0, 0.96192, 0.92256, 0.872379, 0.806306, 0.75, 0.717259, 0.688907,
+    0.640866, 0.560522, 0.5, 0.470564, 0.443903, 0.419764, 0.397891,
+    0.37803, 0.359927, 0.343327, 0.327976, 0.313618, 0.3, 0.286517,
+    0.2728, 0.25895, 0.245067, 0.23125, 0.2176, 0.204217, 0.1912,
+    0.17865, 0.166667, 0.15535, 0.1448, 0.135117, 0.1264, 0.11875,
+    0.112267, 0.10705, 0.1032, 0.100817, 0.1,
+]
+_EQUIP_SKILL_FALLBACK: dict[str, dict[str, float]] = {
+    "empowerment": {"base_cd": 18.9, "mult": 0.0},
+    "whirling_slash": {"base_cd": 13.5, "mult": 1.5},
+    "life_bastion": {"base_cd": 20.25, "mult": 0.0},
+    "last_breath": {"base_cd": 22.95, "mult": 0.0},
+}
+_EQUIP_SKILL_META_CACHE: dict[str, dict[str, float]] = {}
+
+
+def _clampf(v: Any, lo: float, hi: float) -> float:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return lo
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+
+def _def_curve(table: list[float], defense: float) -> float:
+    if defense <= 0:
+        return table[0]
+    if defense >= 4000.0:
+        return 0.1
+    x = defense / 100.0
+    i = int(x)
+    f = x - i
+    return table[i] * (1.0 - f) + table[min(i + 1, len(table) - 1)] * f
+
+
+def _equip_skill_meta(bridge: Bridge, sid: str) -> dict[str, float]:
+    """读取技能基础冷却/倍率（按技能 id 缓存，静态值不随装备变化）。"""
+    sid = str(sid)
+    cached = _EQUIP_SKILL_META_CACHE.get(sid)
+    if cached is not None:
+        return cached
+    meta: dict[str, Any] = {"id": sid, "base_cd": 0.0, "mult": 0.0}
+    try:
+        cd0 = bridge_service(bridge, "res://gameplay/skill_combat_rules.gd", "cooldown",
+                             [sid, {"cooldown_reduction": 0.0}], with_state=False)
+        if isinstance(cd0, (int, float)) and float(cd0) > 0:
+            meta["base_cd"] = float(cd0)
+    except BridgeError:
+        pass
+    try:
+        params = bridge_service(bridge, "res://gameplay/skill_combat_rules.gd",
+                                "damage_parameters", [sid, 0], with_state=False)
+        if isinstance(params, dict):
+            for key in ("multiplier", "damage", "damage_multiplier"):
+                val = params.get(key)
+                if isinstance(val, (int, float)) and float(val) > meta["mult"]:
+                    meta["mult"] = float(val)
+    except BridgeError:
+        pass
+    try:
+        dm = bridge_service(bridge, "res://hero/skill_catalog.gd", "damage_multiplier",
+                            [sid, 0], with_state=False)
+        if isinstance(dm, (int, float)) and float(dm) > 1.0001 and float(dm) > meta["mult"]:
+            meta["mult"] = float(dm)
+    except BridgeError:
+        pass
+    fb = _EQUIP_SKILL_FALLBACK.get(sid)
+    if fb:
+        if meta["base_cd"] <= 0:
+            meta["base_cd"] = fb["base_cd"]
+        if meta["mult"] <= 0:
+            meta["mult"] = fb["mult"]
+    # 训练假人逐条伤害记录显示：旋风斩一次施放会命中两段
+    # （1.5 倍 + 0.9333×1.5 倍），评估时按两段合计倍率计入。
+    if sid == "whirling_slash" and meta["mult"] > 0:
+        meta["mult"] = float(meta["mult"]) * 1.933333
+    meta["base_cd"] = float(meta["base_cd"])
+    meta["mult"] = float(meta["mult"])
+    _EQUIP_SKILL_META_CACHE[sid] = meta
+    return meta
+
+
+def equip_skill_profile(bridge: Bridge,
+                        props: dict[str, Any] | None = None) -> list[dict[str, float]]:
+    """当前已装备技能列表（带基础冷却和伤害倍率）。"""
+    if props is None:
+        try:
+            props = bridge.call("props").get("props") or {}
+        except BridgeError:
+            props = {}
+    equipped = props.get("equipped_skills") if isinstance(props, dict) else None
+    if not isinstance(equipped, list):
+        equipped = []
+    out: list[dict[str, float]] = []
+    for sid in equipped:
+        meta = _equip_skill_meta(bridge, str(sid))
+        if meta.get("base_cd", 0.0) > 0 or meta.get("mult", 0.0) > 0:
+            out.append(dict(meta))
+    return out
+
+
+def equip_passive_profile(props: dict[str, Any] | None) -> dict[str, float]:
+    """从星座/被动里提取会改变实战 DPS 的乘法/附加项（训练假人校准）。"""
+    out = {"damage_mult": 1.0, "basic_mult": 1.0, "proc_damage_factor": 0.0}
+    if not isinstance(props, dict):
+        return out
+    ranks = props.get("constellation_ranks")
+    if not isinstance(ranks, dict):
+        return out
+
+    def r(key: str) -> float:
+        try:
+            return max(0.0, float(ranks.get(key, 0) or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    # 战争王冠：生命 >70% 时伤害 +8%（训练假人/多数挂机场景默认按满血计算）
+    if r("damage_crown") > 0:
+        out["damage_mult"] *= 1.08
+    # 重击律动：每第 3 次普攻额外造成 12% + 3.2%/级 伤害
+    if r("heavy_rhythm") > 0:
+        bonus = 0.12 + 0.032 * r("rhythm_power")
+        out["basic_mult"] *= 1.0 + bonus / 3.0
+    # 蓄势之力：每第 6 次普攻额外造成 6/12/18% 伤害
+    if r("instability") > 0:
+        bonus = min(0.18, 0.06 * r("instability"))
+        out["basic_mult"] *= 1.0 + bonus / 6.0
+    # 流血：30% 命中触发、28% 伤害/秒持续 4 秒，最多 3 层。
+    # 实测在满级 3 层时站桩等效约 0.75×有效伤害的持续输出。
+    if r("bleeding") > 0:
+        out["proc_damage_factor"] = 0.75 * min(1.0, r("bleeding") / 3.0)
+    return out
+
+
+def _eval_combat_stats(stats: dict[str, Any], skills: list[dict[str, Any]],
+                       enemy_defense: float = 6000.0,
+                       passives: dict[str, Any] | None = None) -> dict[str, float]:
+    """用游戏公式估算一组 permanent_stats_for 的 DPS/EHP。
+
+    伤害：基础/技能伤害 = damage × 目标血量阶段倍率 × 暴击期望 × 破甲系数；
+    攻速只作用于普攻，技能按各自冷却（受冷却缩减影响）循环；另计入
+    星座被动（重击律动/蓄势之力）与持续伤害（流血）。
+    生存：生命 ÷ [(1 - 防御曲线减伤) × 其它减伤 × (1 - 闪避)]，再叠加护盾/回复。
+    """
+    def f(key: str, default: float = 0.0) -> float:
+        try:
+            return float(stats.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    pv = passives if isinstance(passives, dict) else {}
+    damage_mult = max(0.1, float(pv.get("damage_mult", 1.0) or 1.0))
+    basic_passive = max(0.1, float(pv.get("basic_mult", 1.0) or 1.0))
+    proc_factor = max(0.0, float(pv.get("proc_damage_factor", 0.0) or 0.0))
+    damage = max(0.0, f("damage")) * damage_mult
+    attack_speed = max(0.01, f("attack_speed", 1.0))
+    crit_chance = _clampf(f("critical_chance"), 0.0, 1.0)
+    crit_mult = 1.0 + crit_chance * max(0.0, f("critical_damage"))
+    healthy = max(0.0, f("healthy_target_damage_bonus"))
+    # 目标血量 >79% 时吃 healthy；<78% 时 wounded 两项乘算；<=40% 再乘 execute
+    wounded = (1.0 + max(0.0, f("wounded_target_damage_bonus"))) * \
+              (1.0 + max(0.0, f("wounded_damage_bonus")))
+    execute = 1.0 + max(0.0, f("execute_damage_bonus"))
+    target_mult = 0.21 * (1.0 + healthy) + 0.01 + 0.38 * wounded + 0.40 * wounded * execute
+
+    pen_pct = _clampf(f("armor_penetration_percent"), 0.0, 0.95)
+    pen_flat = max(0.0, f("armor_penetration"))
+    eff_def = max(0.0, max(0.0, enemy_defense) * (1.0 - pen_pct) - pen_flat)
+    base_curve = max(1e-6, _def_curve(_ENEMY_DEF_CURVE, enemy_defense))
+    pen_factor = _def_curve(_ENEMY_DEF_CURVE, eff_def) / base_curve
+
+    double = _clampf(f("double_attack_chance"), 0.0, 1.0)
+    basic_mult = f("basic_speed_damage_multiplier", 1.0)
+    if basic_mult <= 0:
+        basic_mult = 1.0
+    basic_dps = damage * attack_speed * crit_mult * target_mult * pen_factor * \
+        (1.0 + double) * basic_mult * basic_passive
+
+    cdr = _clampf(f("cooldown_reduction"), 0.0, 0.75)
+    skill_bonus = max(0.0, f("skill_damage_bonus"))
+    skill_dps = 0.0
+    buff = 1.0
+    shield_uptime = 0.0
+    heal_hps = 0.0
+    health = max(0.0, f("health"))
+    for sk in skills:
+        sid = str(sk.get("id", ""))
+        base_cd = float(sk.get("base_cd", 0.0) or 0.0)
+        mult = float(sk.get("mult", 0.0) or 0.0)
+        if base_cd <= 0:
+            continue
+        cd = base_cd * max(0.25, 1.0 - cdr)
+        if sid == "life_bastion":
+            cd = max(cd, 10.8)       # 与 skill_combat_rules.cooldown 一致
+        elif sid == "last_breath":
+            cd = max(cd, 5.7375)
+        if sid == "empowerment":
+            buff += 0.22 * min(1.0, 5.0 / cd)       # 实际生效约 +22% 伤害，持续 5 秒
+        elif sid == "life_bastion":
+            shield_uptime = min(1.0, 5.0 / cd)      # 20% 最大生命护盾，持续 5 秒
+        elif sid == "last_breath":
+            heal_hps += 0.15 * health / cd          # 15% 最大生命治疗
+        if mult > 0:
+            skill_dps += damage * mult * (1.0 + skill_bonus) * crit_mult * \
+                target_mult * pen_factor / cd
+    # 流血等持续伤害不乘目标血量阶段倍率（训练假人逐条记录验证）
+    proc_dps = damage * proc_factor * pen_factor
+    dps = max(0.0, (basic_dps + skill_dps + proc_dps) * buff)
+
+    defense = max(0.0, f("defense"))
+    dt_mult = _def_curve(_PLAYER_DEF_CURVE, defense)
+    edr = _clampf(f("enemy_damage_reduction"), -0.95, 0.95)
+    dtr = _clampf(f("damage_taken_reduction"), -0.95, 0.95)
+    resist = 1.0 - (1.0 - edr) * (1.0 - dtr)
+    evasion = _clampf(f("evasion"), 0.0, 0.40)      # 游戏 evasion-balance.json hero_cap
+    incoming = max(0.05, dt_mult * max(0.05, 1.0 - resist) * (1.0 - evasion))
+    hp_mult = 1.0 / incoming
+
+    regen = max(0.0, f("health_regen"))
+    regen += health * (max(0.0, f("constellation_regen_fraction"))
+                       + max(0.0, f("emergency_regen_fraction")) * 0.5) / 4.5
+    regen += heal_hps
+    shield = health * max(0.0, f("shield_percent"))
+    shield += health * 0.20 * shield_uptime
+    raw_hp = health + shield * 0.5 + regen * 12.0
+    ehp = max(0.0, raw_hp * hp_mult)
+    return {
+        "dps": dps, "ehp": ehp, "basic_dps": basic_dps, "skill_dps": skill_dps,
+        "proc_dps": proc_dps, "buff": buff, "target_mult": target_mult,
+        "crit_mult": crit_mult, "pen_factor": pen_factor, "hp_mult": hp_mult,
+        "incoming": incoming,
+    }
+
+
+def _equip_context_sig(bridge: Bridge, status: dict[str, Any] | None = None) -> str:
+    """换装评估的上下文签名：等级/战力/当前装备变了才需要重算。"""
+    try:
+        if status is None:
+            status = bridge.call("status")
+        eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+    except BridgeError:
+        return ""
+    if not isinstance(eq, dict):
+        eq = {}
+    payload = [
+        int(status.get("level") or 0),
+        round(float(status.get("power") or 0.0)),
+        sorted((str(k), str(v)) for k, v in eq.items()),
+    ]
+    return hashlib.md5(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def evaluate_equipment(bridge: Bridge, rules: dict[str, Any],
+                       enemy_defense: float | None = None) -> dict[str, Any]:
+    """按当前角色总属性评估背包/仓库每件可换装备的 DPS/EHP 变化。"""
+    try:
+        status = bridge.call("status")
+        ctx = bridge.call("call", method="combat_power_context").get("result") or {}
+    except BridgeError as exc:
+        return {"ok": False, "error": str(exc)}
+    gear = ctx.get("gear") if isinstance(ctx, dict) else None
+    if not isinstance(gear, dict) or not gear:
+        return {"ok": False, "error": "角色尚未加载或没有装备数据"}
+    try:
+        hero = bridge.call("node", path="/root/HeroState", prop="character").get("value") or {}
+        eq = bridge.call("node", path="/root/HeroState", prop="equipment").get("value") or {}
+        inst = bridge.call("node", path="/root/HeroState", prop="item_instances").get("value") or {}
+    except BridgeError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not isinstance(eq, dict):
+        eq = {}
+    if not isinstance(inst, dict):
+        inst = {}
+    hero_cls = str(hero.get("class") or "") if isinstance(hero, dict) else ""
+    sig = _equip_context_sig(bridge, status)
+    try:
+        base_stats = bridge.call("call", method="permanent_stats_for",
+                                 args=[gear, True, {}, False, False]).get("result")
+    except BridgeError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not isinstance(base_stats, dict) or not base_stats:
+        return {"ok": False, "error": "无法计算当前总属性"}
+    try:
+        props = bridge.call("props").get("props") or {}
+    except BridgeError:
+        props = {}
+    skills = equip_skill_profile(bridge, props)
+    passives = equip_passive_profile(props)
+    if enemy_defense is None:
+        enemy_defense = float(rules.get("equip_eval_enemy_defense", 6000.0) or 0.0)
+    enemy_defense = max(0.0, float(enemy_defense))
+    base_eval = _eval_combat_stats(base_stats, skills, enemy_defense, passives)
+    if base_eval["dps"] <= 0 or base_eval["ehp"] <= 0:
+        return {"ok": False, "error": "当前属性评估为 0"}
+    wdps = max(0.0, float(rules.get("equip_eval_dps_weight", 0.75) or 0.0))
+    wehp = max(0.0, float(rules.get("equip_eval_ehp_weight", 0.25) or 0.0))
+    if wdps + wehp <= 0:
+        wdps, wehp = 0.75, 0.25
+    min_gain = float(rules.get("equip_eval_min_score_gain_pct", 1.0) or 0.0) / 100.0
+    min_dps = float(rules.get("equip_eval_min_dps_ratio", 0.98) or 0.0)
+    min_ehp = float(rules.get("equip_eval_min_ehp_ratio", 0.85) or 0.0)
+    try:
+        bag = bridge.call("bag").get("items") or []
+        storage = bridge.call("storage").get("items") or []
+        trade = bridge.call("trade").get("items") or []
+    except BridgeError as exc:
+        return {"ok": False, "error": str(exc)}
+    protected: set[int] = set()
+    for row in trade:
+        if row.get("tradeable"):
+            try:
+                protected.add(int(row.get("slot")))
+            except (TypeError, ValueError):
+                pass
+    items: list[tuple[str, dict[str, Any]]] = []
+    seen_ids: set[str] = set()
+    for it in bag:
+        if str(it.get("kind") or "") in NOT_EQUIPMENT_KINDS:
+            continue
+        try:
+            slot_index = int(it.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        if slot_index in protected:
+            continue
+        iid = str(it.get("id") or "")
+        if not iid or iid in seen_ids:
+            continue
+        seen_ids.add(iid)
+        items.append(("bag", it))
+    for it in storage:
+        if str(it.get("kind") or "") in NOT_EQUIPMENT_KINDS:
+            continue
+        iid = str(it.get("id") or "")
+        if not iid or iid in seen_ids:
+            continue
+        seen_ids.add(iid)
+        items.append(("storage", it))
+    equipped_ids = {str(v) for v in eq.values() if str(v)}
+    level_cache: dict[int, bool] = {}
+    out: list[dict[str, Any]] = []
+    for where, it in items:
+        iid = str(it.get("id") or "")
+        raw = inst.get(iid)
+        if not isinstance(raw, dict) or iid in equipped_ids:
+            continue
+        if it.get("locked") is True:
+            continue
+        if bool(raw.get("sealed")) or not bool(raw.get("revealed", True)):
+            continue
+        if bool(raw.get("marketable")) or bool(raw.get("tradeable")):
+            continue
+        req_cls = str(raw.get("required_class") or "")
+        if req_cls and req_cls != hero_cls:
+            continue
+        req_lvl = int(raw.get("required_level", 0) or 0)
+        if req_lvl not in level_cache:
+            try:
+                level_cache[req_lvl] = bool(
+                    bridge.call("call", method="meets_equipment_level",
+                                args=[req_lvl]).get("result"))
+            except BridgeError:
+                level_cache[req_lvl] = False
+        if not level_cache[req_lvl]:
+            continue
+        raw_slot = str(raw.get("slot") or it.get("kind") or "")
+        if not raw_slot or raw_slot in ("material", "quest", "potion", "buff"):
+            continue
+        if raw_slot.startswith("earring"):
+            targets = ["earring_1", "earring_2"]
+        elif raw_slot.startswith("ring"):
+            targets = ["ring_1", "ring_2"]
+        else:
+            targets = [raw_slot]
+        try:
+            view = bridge.call("call", method="effective_item_view", args=[raw]).get("result")
+        except BridgeError:
+            continue
+        if not isinstance(view, dict) or not view:
+            continue
+        best: dict[str, Any] | None = None
+        for tgt in targets:
+            if str(eq.get(tgt, "") or "") == iid:
+                continue
+            if tgt not in BASE_EQUIP_SLOTS:
+                try:
+                    if not bool(bridge.call("call", method="can_equip_accessory",
+                                            args=[raw, tgt]).get("result")):
+                        continue
+                except BridgeError:
+                    continue
+            new_gear = dict(gear)
+            new_gear[tgt] = view
+            try:
+                st = bridge.call("call", method="permanent_stats_for",
+                                 args=[new_gear, True, {}, False, False]).get("result")
+            except BridgeError:
+                continue
+            if not isinstance(st, dict) or not st:
+                continue
+            ev = _eval_combat_stats(st, skills, enemy_defense, passives)
+            if ev["dps"] <= 0 or ev["ehp"] <= 0:
+                continue
+            dr = ev["dps"] / base_eval["dps"]
+            er = ev["ehp"] / base_eval["ehp"]
+            try:
+                sr = (dr ** wdps) * (er ** wehp)
+            except (OverflowError, ValueError):
+                sr = 0.0
+            ok = (sr >= 1.0 + min_gain and dr >= min_dps and er >= min_ehp
+                  and (dr > 1.0 or er > 1.0))
+            row: dict[str, Any] = {
+                "where": where, "id": iid, "slot": tgt, "kind": tgt,
+                "name": str(it.get("name_cn") or it.get("name") or iid),
+                "rarity": str(it.get("rarity") or ""),
+                "rarity_cn": str(it.get("rarity_cn") or ""),
+                "dps_ratio": dr, "ehp_ratio": er, "score_ratio": sr,
+                "dps": ev["dps"], "ehp": ev["ehp"], "ok": ok,
+                "cur_id": str(eq.get(tgt, "") or ""),
+            }
+            if where == "storage":
+                try:
+                    row["storage_slot"] = int(it.get("slot"))
+                except (TypeError, ValueError):
+                    pass
+            if best is None or row["score_ratio"] > best["score_ratio"]:
+                best = row
+        if best is not None:
+            out.append(best)
+    end_sig = _equip_context_sig(bridge)
+    out.sort(key=lambda r: r["score_ratio"], reverse=True)
+    meta = {
+        "sig": sig, "end_sig": end_sig, "base_stats": base_stats, "base_eval": base_eval,
+        "skills": skills, "passives": passives, "enemy_defense": enemy_defense,
+        "weights": {"dps": wdps, "ehp": wehp},
+        "thresholds": {"min_score_gain": min_gain, "min_dps": min_dps, "min_ehp": min_ehp},
+        "level": int(status.get("level") or 0),
+        "power": float(status.get("power") or 0.0),
+    }
+    return {"ok": True, "sig": sig, "candidates": out, "meta": meta}
+
+
 def _free_bag_slot(bridge: Bridge) -> bool:
     """背包满时把一个不重要的物品存进仓库腾一格（优先材料，其次低等级装备）。"""
     try:
@@ -1898,6 +2365,16 @@ class Automation:
         self._equip_locked_logged: set[str] = set()
         self._equip_fail_counts: dict[str, int] = {}
         self._equip_skip_until: dict[str, float] = {}
+        self._equip_eval_results: list[dict[str, Any]] = []
+        self._equip_eval_meta: dict[str, Any] = {}
+        self._equip_eval_sig = ""
+        self._equip_eval_running = False
+        self._equip_eval_generation = 0
+        self._equip_eval_started_at = 0.0
+        self._equip_eval_done_at = 0.0
+        self._equip_eval_retry_at = 0.0
+        self._equip_eval_error = ""
+        self._equip_eval_lock = threading.Lock()
         self._last_inject_at = 0.0
         self.last_achievement_check = 0.0
         self._ach_pending = ""
@@ -3526,27 +4003,146 @@ class Automation:
                 return
         log_line(f"{label} 后总战力下降（{before_power:.0f} -> {after_power:.0f}），无旧装备可换回")
 
+    def _start_equip_eval(self, rules: dict[str, Any]) -> None:
+        with self._equip_eval_lock:
+            if self._equip_eval_running:
+                return
+            self._equip_eval_running = True
+            self._equip_eval_started_at = time.time()
+            self._equip_eval_generation += 1
+            gen = self._equip_eval_generation
+            self._equip_eval_error = ""
+        worker_rules = dict(rules)
+        thread = threading.Thread(target=self._equip_eval_worker,
+                                  args=(worker_rules, gen), daemon=True)
+        thread.start()
+
+    def _equip_eval_worker(self, rules: dict[str, Any], gen: int) -> None:
+        res: dict[str, Any]
+        try:
+            bridge = Bridge(host=str(rules.get("host", "127.0.0.1")),
+                            port=int(rules.get("port", 8766)), timeout=25.0)
+            try:
+                res = evaluate_equipment(bridge, rules)
+            finally:
+                bridge.close()
+        except Exception as exc:
+            res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        with self._equip_eval_lock:
+            if gen != self._equip_eval_generation:
+                return
+            self._equip_eval_running = False
+            self._equip_eval_done_at = time.time()
+            if isinstance(res, dict) and res.get("ok"):
+                meta = dict(res.get("meta") or {})
+                sig = str(res.get("sig") or "")
+                end_sig = str(meta.get("end_sig") or "")
+                self._equip_eval_results = list(res.get("candidates") or [])
+                self._equip_eval_meta = meta
+                if end_sig and end_sig != sig:
+                    # 扫描期间装备/战力变了：结果作废，尽快重扫
+                    self._equip_eval_sig = ""
+                    self._equip_eval_retry_at = time.time() + 2.0
+                else:
+                    self._equip_eval_sig = sig
+                    self._equip_eval_retry_at = 0.0
+                self._equip_eval_error = ""
+            else:
+                self._equip_eval_results = []
+                self._equip_eval_meta = {}
+                self._equip_eval_sig = ""
+                self._equip_eval_error = str((res or {}).get("error") or "评估失败")
+                self._equip_eval_retry_at = time.time() + 20.0
+
+    def _invalidate_equip_eval(self) -> None:
+        with self._equip_eval_lock:
+            self._equip_eval_results = []
+            self._equip_eval_meta = {}
+            self._equip_eval_sig = ""
+            self._equip_eval_retry_at = 0.0
+
+    def _equip_eval_ready(self, bridge: Bridge, rules: dict[str, Any],
+                          now: float) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
+        """返回当前装备上下文可用的评估结果；没有就启动后台扫描并返回 None。"""
+        try:
+            cur_sig = _equip_context_sig(bridge)
+        except BridgeError:
+            return None, {}
+        if not cur_sig:
+            return None, {}
+        with self._equip_eval_lock:
+            running = self._equip_eval_running
+            r_sig = self._equip_eval_sig
+            results = list(self._equip_eval_results)
+            meta = dict(self._equip_eval_meta)
+            started = self._equip_eval_started_at
+            retry_at = self._equip_eval_retry_at
+            err = self._equip_eval_error
+        interval = max(10.0, float(rules.get("equip_eval_interval_seconds", 60) or 60))
+        if not running and now >= retry_at:
+            stale = (not r_sig) or (r_sig != cur_sig)
+            due = now - started >= interval
+            if stale or due:
+                self._start_equip_eval(rules)
+                if stale:
+                    return None, {}
+        if r_sig and r_sig == cur_sig and (results or not err):
+            return results, meta
+        return None, {}
+
     def tick_equip_storage(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """仓库里有更好装备时回城取出并换上；返回 True 表示这轮先别开局。"""
         now = time.time()
+        smart = bool(rules.get("equip_smart", True))
         interval = float(rules.get("storage_equip_interval_seconds", 60))
-        if not self._storage_equip_trip and now - self.last_storage_equip < interval:
-            return False
-        if not self._storage_equip_trip:
-            self.last_storage_equip = now
-        try:
-            upgrades = storage_gear_upgrades(bridge, self._storage_cmp_cache)
-        except BridgeError:
-            return False
-        # 换装后总战力不升反降的候选已经被回退过，不要再反复尝试
-        upgrades = [u for u in upgrades
-                    if f"{u.get('kind')}:{u.get('id')}" not in self._equip_revert_blocked]
-        upgrades = [u for u in upgrades
-                    if now >= self._equip_skip_until.get(f"{u.get('kind')}:{u.get('id')}", 0.0)]
+        if smart:
+            if not self._storage_equip_trip:
+                cands, _meta = self._equip_eval_ready(bridge, rules, now)
+                if cands is None:
+                    return False
+                upgrades = [
+                    c for c in cands
+                    if c.get("where") == "storage" and c.get("ok")
+                    and f"{c.get('slot')}:{c.get('id')}" not in self._equip_revert_blocked
+                    and now >= self._equip_skip_until.get(f"{c.get('slot')}:{c.get('id')}", 0.0)
+                ]
+                if upgrades:
+                    bag_best = max(
+                        [float(c.get("score_ratio", 0.0)) for c in cands
+                         if c.get("where") == "bag" and c.get("ok")
+                         and f"{c.get('slot')}:{c.get('id')}" not in self._equip_revert_blocked
+                         and now >= self._equip_skip_until.get(
+                             f"{c.get('slot')}:{c.get('id')}", 0.0)] or [0.0])
+                    if bag_best >= float(upgrades[0].get("score_ratio", 0.0)):
+                        return False          # 背包里有更值得先换的，交给 tick_equip
+            else:
+                cands = self._equip_eval_ready(bridge, rules, now)[0] or []
+                upgrades = [
+                    c for c in cands
+                    if c.get("where") == "storage" and c.get("ok")
+                    and f"{c.get('slot')}:{c.get('id')}" not in self._equip_revert_blocked
+                    and now >= self._equip_skip_until.get(f"{c.get('slot')}:{c.get('id')}", 0.0)
+                ]
+        else:
+            if not self._storage_equip_trip and now - self.last_storage_equip < interval:
+                return False
+            if not self._storage_equip_trip:
+                self.last_storage_equip = now
+            try:
+                upgrades = storage_gear_upgrades(bridge, self._storage_cmp_cache)
+            except BridgeError:
+                return False
+            # 换装后总战力不升反降的候选已经被回退过，不要再反复尝试
+            upgrades = [u for u in upgrades
+                        if f"{u.get('kind')}:{u.get('id')}" not in self._equip_revert_blocked]
+            upgrades = [u for u in upgrades
+                        if now >= self._equip_skip_until.get(f"{u.get('kind')}:{u.get('id')}", 0.0)]
         if not upgrades:
             self._storage_equip_logged = ""
             self._storage_equip_trip = False
             return False
+        if smart:
+            self.last_storage_equip = now
         best = upgrades[0]
         try:
             town = bridge.call("call", method="constellation_in_town").get("result") is True
@@ -3556,7 +4152,13 @@ class Automation:
             if not self._storage_equip_trip:
                 self._storage_equip_trip = True
                 self._storage_equip_logged = best["id"]
-                log_line(f"仓库发现提升装备 {best['name']}（+{best['delta']:.0f} 战力），回城取出换上")
+                if smart:
+                    log_line(f"仓库发现换装提升 {best['name']}（DPS "
+                             f"{(float(best.get('dps_ratio', 1.0)) - 1) * 100:+.1f}%，EHP "
+                             f"{(float(best.get('ehp_ratio', 1.0)) - 1) * 100:+.1f}%，综合 "
+                             f"{(float(best.get('score_ratio', 1.0)) - 1) * 100:+.1f}%），回城取出换上")
+                else:
+                    log_line(f"仓库发现提升装备 {best['name']}（+{best['delta']:.0f} 战力），回城取出换上")
                 bridge.call("home")
             return True                  # 回城路上每轮都挡住推图，直到取出来换上
         self._storage_equip_trip = False
@@ -3585,7 +4187,15 @@ class Automation:
             str(eq_before.get(best["kind"], "") or ""))
         after_power = self._status_power(bridge)
         if ok:
-            if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
+            if smart:
+                log_line(f"仓库自动换装（DPS/EHP）{best['kind']}: "
+                         f"{eq_before.get(best['kind'], '-')} → {best['id']}（{best['name']}；DPS "
+                         f"{(float(best.get('dps_ratio', 1.0)) - 1) * 100:+.1f}%，EHP "
+                         f"{(float(best.get('ehp_ratio', 1.0)) - 1) * 100:+.1f}%，综合 "
+                         f"{(float(best.get('score_ratio', 1.0)) - 1) * 100:+.1f}%，"
+                         f"总战力 {before_power:.0f}→{after_power:.0f}）")
+                self._invalidate_equip_eval()
+            elif before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
                 self._revert_equip(bridge, str(best["kind"]), str(best["id"]),
                                    str(eq_before.get(best["kind"], "") or ""),
                                    before_power, after_power, "仓库自动装备")
@@ -4661,8 +5271,66 @@ class Automation:
             return
         STATE["gear"] = gear.get("gear", [])
         now = time.time()
+        smart = bool(rules.get("equip_smart", True))
+        eval_cands: list[dict[str, Any]] | None = None
+        if smart:
+            eval_cands, _meta = self._equip_eval_ready(bridge, rules, now)
         if now - self.last_equip < 30:
             return                      # do not spam the equip flow
+        if smart:
+            if not eval_cands:
+                return
+            picks = []
+            for cand in eval_cands:
+                if cand.get("where") != "bag" or not cand.get("ok"):
+                    continue
+                key = f"{cand.get('slot')}:{cand.get('id')}"
+                if key in self._equip_revert_blocked:
+                    continue
+                if now < self._equip_skip_until.get(key, 0.0):
+                    continue
+                picks.append(cand)
+            if not picks:
+                return
+            self.last_equip = now
+            cand = picks[0]
+            key = f"{cand.get('slot')}:{cand.get('id')}"
+            try:
+                bag = bridge.call("bag").get("items") or []
+            except BridgeError:
+                return
+            slot = next((int(x["slot"]) for x in bag
+                         if str(x.get("id")) == str(cand.get("id"))), None)
+            if slot is None:
+                return
+            before_power = self._status_power(bridge)
+            ok, err = self._equip_with_intent(
+                bridge, slot, str(cand["slot"]), str(cand.get("id")),
+                str(cand.get("cur_id") or ""))
+            after_power = self._status_power(bridge)
+            if not ok:
+                n = self._equip_fail_counts.get(key, 0) + 1
+                self._equip_fail_counts[key] = n
+                if n >= 3:
+                    self._equip_skip_until[key] = now + 1800
+                    self._equip_fail_counts.pop(key, None)
+                    log_line(f"智能换装 {cand['slot']} 连续 {n} 次未生效，暂停尝试 30 分钟"
+                             f"（{cand.get('id')}；{err}）")
+                else:
+                    self._equip_skip_until[key] = now + 60 * n
+                    log_line(f"智能换装 {cand['slot']} 未生效（{n}/3：{err}），{60 * n} 秒后重试")
+                return
+            self._equip_fail_counts.pop(key, None)
+            self._equip_skip_until.pop(key, None)
+            log_line(
+                f"智能换装（DPS/EHP）{cand['slot']}: {cand.get('cur_id') or '-'} -> {cand['id']}"
+                f"（{cand['name']}；DPS {(float(cand['dps_ratio']) - 1) * 100:+.1f}%，"
+                f"EHP {(float(cand['ehp_ratio']) - 1) * 100:+.1f}%，"
+                f"综合 {(float(cand['score_ratio']) - 1) * 100:+.1f}%，"
+                f"总战力 {before_power:.0f}→{after_power:.0f}）")
+            # 换装后不按纸面战力回退；DPS/EHP 评估器会重新扫描并判断
+            self._invalidate_equip_eval()
+            return
         picks = gear_suggestions(STATE["gear"], float(rules.get("equip_min_gain", 0.0)))
         if picks:
             # 防止智能换装被“纸面战力略高但实战更弱”的旧装备换回去：
@@ -4750,41 +5418,8 @@ class Automation:
                     f" -> {pick['id']}({pick['power']:.0f}, +{pick['gain']:.0f}，"
                     f"总战力 {before_power:.0f}→{after_power:.0f})")
             return
-        if not rules.get("equip_smart", True):
-            return
-        self.last_equip = now
-        try:
-            smart = smart_bag_upgrades(bridge, rules)
-        except BridgeError:
-            return
-        for cand in smart:
-            key = f"{cand.get('kind')}:{cand.get('id')}"
-            if key in self._equip_revert_blocked:
-                continue
-            try:
-                bag = bridge.call("bag").get("items") or []
-            except BridgeError:
-                return
-            slot = next((int(x["slot"]) for x in bag
-                         if str(x.get("id")) == str(cand.get("id"))), None)
-            if slot is None:
-                continue
-            before_power = self._status_power(bridge)
-            ok, err = self._equip_with_intent(
-                bridge, slot, str(cand["kind"]), str(cand.get("id")),
-                str(cand.get("equipped_id") or ""))
-            after_power = self._status_power(bridge)
-            if not ok:
-                log_line(f"智能换装 {cand['kind']} 未生效：{err}")
-                continue
-            if before_power > 0 and after_power > 0 and after_power + 0.5 < before_power:
-                self._revert_equip(bridge, str(cand["kind"]), str(cand["id"]),
-                                   str(cand.get("equipped_id") or ""),
-                                   before_power, after_power, "智能换装")
-                continue
-            log_line(f"智能换装 {cand['kind']}: {cand['equipped_id']} -> {cand['id']}"
-                     f"（{cand['name']}，战力 {cand['delta']:+.0f}，"
-                     f"总战力 {before_power:.0f}→{after_power:.0f}；{cand['note']}）")
+        # equip_smart 关闭时只走上面的纸面战力逻辑，不再做旧版启发式智能换装
+        return
 
     def refresh_museum(self, bridge: Bridge) -> None:
         """Read-only museum snapshot so the panel always has numbers.
@@ -5462,7 +6097,13 @@ th{color:var(--muted);font-weight:600;font-size:11px}
       <label class="field">保留罕见锻造石<input type="number" id="material_keep_uncommon" min="0"></label>
       <label class="field">保留稀有锻造石<input type="number" id="material_keep_rare" min="0"></label>
       <label class="field">换装最小战力提升<input type="number" id="equip_min_gain" min="0"></label>
-      <label class="field">智能换装容差（%）<input type="number" id="equip_power_tolerance_pct" step="0.01" min="0"></label>
+      <label class="field">旧版智能换装容差（%）<input type="number" id="equip_power_tolerance_pct" step="0.01" min="0"></label>
+      <label class="field">DPS/EHP 换装 DPS 权重<input type="number" id="equip_eval_dps_weight" step="0.05" min="0"></label>
+      <label class="field">DPS/EHP 换装 EHP 权重<input type="number" id="equip_eval_ehp_weight" step="0.05" min="0"></label>
+      <label class="field">换装综合提升门槛（%）<input type="number" id="equip_eval_min_score_gain_pct" step="0.1" min="0"></label>
+      <label class="field">换装 DPS 保底比例<input type="number" id="equip_eval_min_dps_ratio" step="0.01" min="0"></label>
+      <label class="field">换装 EHP 保底比例<input type="number" id="equip_eval_min_ehp_ratio" step="0.01" min="0"></label>
+      <label class="field">换装评估扫描间隔（秒）<input type="number" id="equip_eval_interval_seconds" min="10"></label>
     </div>
   </div>
   <div class="panel">
@@ -5580,7 +6221,7 @@ function buildSwitchCards(){
     ['auto_stage','自动推图 / 回退','自动推进关卡，连续阵亡自动回退挂机'],
     ['auto_equip','自动换装（背包）','背包里有更强装备自动换上'],
     ['auto_equip_storage','自动换装（仓库）','仓库里更强装备自动取出换上'],
-    ['equip_smart','智能换装','战力不降但实战更强也换'],
+    ['equip_smart','智能换装（DPS/EHP）','按当前总属性评估实战输出与生存，综合更优就换'],
     ['auto_ascend','自动飞升','满级且材料够了自动回城飞升'],
     ['auto_hunt','自动狩猎','冷却挂机时去图鉴物种升阶关卡刷怪'],
     ['auto_difficulty','自动切换难度','当前难度通关 107 且更高难度解锁时自动切换'],
@@ -5630,6 +6271,9 @@ function bindAllFields(){
   for(const [k,kind] of [['occupancy_threshold','float'],['batch_size','int'],['sell_interval_seconds','float'],
     ['material_keep_common','int'],['material_keep_uncommon','int'],['material_keep_rare','int'],
     ['equip_min_gain','float'],['equip_power_tolerance_pct','float'],
+    ['equip_eval_dps_weight','float'],['equip_eval_ehp_weight','float'],
+    ['equip_eval_min_score_gain_pct','float'],['equip_eval_min_dps_ratio','float'],
+    ['equip_eval_min_ehp_ratio','float'],['equip_eval_interval_seconds','float'],
     ['guild_upgrade_interval_seconds','float'],['mail_check_interval_seconds','float'],
     ['achievement_check_interval_seconds','int'],['museum_reserve_orders','int']]) bindField(k,k,kind);
 }
@@ -5846,7 +6490,7 @@ async function refresh(){
   for(const k of ['rarity_cap','keep_rarity','trigger','sell_rarity']){
     const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=rules[k];
   }
-  for(const k of ['lock_stage','xp_farm_stage','gold_farm_stage','defeat_back_after','push_retry_minutes','push_retry_power_gain','push_stall_minutes','xp_bench_seconds','gold_bench_seconds','occupancy_threshold','batch_size','sell_interval_seconds','material_keep_common','material_keep_uncommon','material_keep_rare','equip_min_gain','equip_power_tolerance_pct','guild_upgrade_interval_seconds','mail_check_interval_seconds','achievement_check_interval_seconds','museum_reserve_orders']){
+  for(const k of ['lock_stage','xp_farm_stage','gold_farm_stage','defeat_back_after','push_retry_minutes','push_retry_power_gain','push_stall_minutes','xp_bench_seconds','gold_bench_seconds','occupancy_threshold','batch_size','sell_interval_seconds','material_keep_common','material_keep_uncommon','material_keep_rare','equip_min_gain','equip_power_tolerance_pct','equip_eval_dps_weight','equip_eval_ehp_weight','equip_eval_min_score_gain_pct','equip_eval_min_dps_ratio','equip_eval_min_ehp_ratio','equip_eval_interval_seconds','guild_upgrade_interval_seconds','mail_check_interval_seconds','achievement_check_interval_seconds','museum_reserve_orders']){
     const e=document.getElementById(k); if(e&&!isRecent(k)&&document.activeElement!==e) e.value=(rules[k]==null?'':rules[k]);
   }
   const ch=document.getElementById('chip-hunt'); if(ch) ch.classList.toggle('on',!!rules.auto_hunt);
@@ -6356,6 +7000,61 @@ def cmd_gear(args: argparse.Namespace) -> int:
                     print(f"  装备 {pick['kind']} 失败：{res.get('error')}")
         elif picks:
             print("  （--dry-run，未实际装备）")
+    finally:
+        bridge.close()
+    return 0
+
+
+def cmd_equip_eval(args: argparse.Namespace) -> int:
+    rules = load_rules()
+    if getattr(args, "enemy_defense", None) is not None:
+        rules = dict(rules)
+        rules["equip_eval_enemy_defense"] = float(args.enemy_defense)
+    bridge = open_bridge(rules)
+    try:
+        res = evaluate_equipment(bridge, rules)
+        if not res.get("ok"):
+            print("评估失败:", res.get("error"))
+            return 1
+        meta = res.get("meta") or {}
+        base_eval = meta.get("base_eval") or {}
+        base_stats = meta.get("base_stats") or {}
+        if getattr(args, "json", False):
+            print(json.dumps({"meta": meta, "candidates": res.get("candidates", [])},
+                             ensure_ascii=False, indent=2))
+            return 0
+        print(f"当前等级 {meta.get('level')}  战力 {float(meta.get('power') or 0):.0f}")
+        print(f"当前属性: 伤害 {float(base_stats.get('damage') or 0):.1f}  "
+              f"攻速 {float(base_stats.get('attack_speed') or 0):.3f}  "
+              f"暴击 {float(base_stats.get('critical_chance') or 0) * 100:.1f}%×"
+              f"{float(base_stats.get('critical_damage') or 0) * 100:.1f}%  "
+              f"生命 {float(base_stats.get('health') or 0):.0f}  "
+              f"防御 {float(base_stats.get('defense') or 0):.0f}")
+        print(f"当前预测: DPS {float(base_eval.get('dps') or 0):.0f}"
+              f"（普攻 {float(base_eval.get('basic_dps') or 0):.0f} + 技能 "
+              f"{float(base_eval.get('skill_dps') or 0):.0f} + 持续/额外 "
+              f"{float(base_eval.get('proc_dps') or 0):.0f}）  "
+              f"EHP {float(base_eval.get('ehp') or 0):.0f}")
+        weights = meta.get("weights") or {}
+        print(f"评分权重: DPS {float(weights.get('dps') or 0):.2f} / EHP "
+              f"{float(weights.get('ehp') or 0):.2f}  参考敌人防御 "
+              f"{float(meta.get('enemy_defense') or 0):.0f}")
+        rows = list(res.get("candidates") or [])
+        if not args.all:
+            rows = [r for r in rows if r.get("ok")]
+        rows = rows[:max(1, int(args.limit))]
+        if not rows:
+            print("没有达到门槛的可换装备" + ("" if args.all else "（加 --all 查看全部候选）"))
+            return 0
+        print(f"\n{'部位':<10} {'位置':<7} {'装备':<26} {'DPS':>8} {'EHP':>8} {'综合':>8} {'可换':>4}  当前 -> 候选")
+        for row in rows:
+            print(f"{str(row.get('slot') or ''):<10} {str(row.get('where') or ''):<7} "
+                  f"{str(row.get('name') or '')[:24]:<26} "
+                  f"{(float(row.get('dps_ratio') or 1) - 1) * 100:>+7.1f}% "
+                  f"{(float(row.get('ehp_ratio') or 1) - 1) * 100:>+7.1f}% "
+                  f"{(float(row.get('score_ratio') or 1) - 1) * 100:>+7.1f}% "
+                  f"{'是' if row.get('ok') else '否':>4}  "
+                  f"{str(row.get('cur_id') or '')[:22]} -> {row.get('id')}")
     finally:
         bridge.close()
     return 0
@@ -7499,6 +8198,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_gear.add_argument("--min-gain", type=float, dest="min_gain")
     p_gear.add_argument("--dry-run", action="store_true")
     p_gear.set_defaults(func=cmd_gear)
+
+    p_eval = sub.add_parser("equip-eval", help="按角色总属性评估换装的 DPS/EHP 收益")
+    p_eval.add_argument("--all", action="store_true", help="显示未达到门槛的候选")
+    p_eval.add_argument("--limit", type=int, default=15)
+    p_eval.add_argument("--json", action="store_true")
+    p_eval.add_argument("--enemy-defense", type=float, default=None, dest="enemy_defense",
+                        help="覆盖评估用的参考敌人防御")
+    p_eval.set_defaults(func=cmd_equip_eval)
 
     p_stage = sub.add_parser("stage", help="查看/设置当前关卡与锁定")
     p_stage.add_argument("--set", type=int, dest="set_stage", help="立即切到某一关")

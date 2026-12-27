@@ -209,6 +209,8 @@ func _dispatch(line: String) -> Dictionary:
 			return _props()
 		"tree":
 			return _tree(req)
+		"texts":
+			return _texts(req)
 		"node":
 			return _node(req)
 		"call":
@@ -1061,6 +1063,30 @@ func _node(req: Dictionary) -> Dictionary:
 			props[pn] = v
 	out["props"] = props
 	return _reply(out)
+
+
+# Read-only: collect visible text controls under a node (default root).
+# Used to read the training dummy's DPS readout without touching its state.
+func _texts(req: Dictionary) -> Dictionary:
+	var path := str(req.get("path", ""))
+	var start: Node = get_tree().root
+	if path != "":
+		start = get_node_or_null(path)
+		if start == null:
+			return _error("no such node: %s" % path)
+	var need := str(req.get("filter", "")).to_lower()
+	var out: Array = []
+	var stack: Array = [start]
+	while stack.size() > 0 and out.size() < 400:
+		var n: Node = stack.pop_back()
+		if "text" in n:
+			var txt := str(n.get("text"))
+			if txt != "" and (need == "" or txt.to_lower().find(need) >= 0):
+				out.append({"path": str(n.get_path()), "class": n.get_class(),
+					"text": txt, "visible": bool(n.get("visible"))})
+		for c in n.get_children():
+			stack.push_back(c)
+	return _reply({"texts": out})
 
 
 # Scan the live scene tree for scripts whose methods or signals match a

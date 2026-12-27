@@ -25,7 +25,7 @@ Godot 4 引擎）做的**不碰鼠标**的挂机助手：自动出售/分解/清
 | | 自动清理仓库旧装备 | `auto_clean_storage`（默认开）：占用率超阈值且仓库有低稀有度旧装备（≤分解上限、低于保留档）时自动回城取出卖给商店；每次最多 24 件；背包满先整组卖本地锻造石腾空位；只在城镇稳定场景操作（切关 30 秒内/加载中不动仓库），强化/锁定/博物馆预留/未鉴定/Steam 来源不碰 |
 | 分解 | 自动分解 | 占用率（默认 80%）/背包满/始终触发；按稀有度上限分批分解，`Epic` 及以上永不分解；可遵守游戏战利品筛选；锁定/可交易/未鉴定/强化过/博物馆预留/Steam 来源跳过；失败不记账 |
 | 换装 | 自动换装（背包 + 仓库） | 用游戏自己的 `combat_power_comparison` / `combat_power_details` 判定；仓库更好装备自动回城取出换上；支持双耳环/双戒指等新槽位 |
-| | 智能换装 | 战力不降（默认容差 0）但有效伤害/技能伤害/异常减免等实战属性明显更强的装备也自动换；换完核对总战力，下降自动换回并拉黑 |
+| | 智能换装（DPS/EHP） | 按当前角色完整总属性（`permanent_stats_for`）预测换装后的 DPS/EHP，使用游戏防御曲线、目标血量阶段倍率、二段旋风斩、星座被动与流血等公式；综合评分 ≥ +1% 且 DPS/EHP 不低于保底才换，换后不按纸面战力下降回退；后台线程扫描，支持背包与仓库 |
 | 关卡 | 自动推图 / 回退 | 通关自动下一关；连续阵亡 3 次或卡关 3 分钟回退挂机并冷却 2 小时；战力涨 ≥3% 提前重试（**刷金币优先期间也会先试推一次新关卡**） |
 | | 自动切换难度 | `auto_difficulty`：当前难度通关 107 且更高难度解锁可进入时自动切换；难度变化自动清理旧难度缓存并先关金币优先 |
 | | 首领巡回 | 地图有可用首领巡回优先打；长时间没真打起来自动放弃回到推图 |
@@ -178,7 +178,10 @@ live_sync_bridge.gd（游戏内 autoload：只做转发，不含策略）
 | `auto_clean_storage` | true | 自动清理仓库低稀有度旧装备（回城取出卖商店） |
 | `auto_sell_excess_materials` | true | 背包快满时卖多余锻造石；保留量 `material_keep_*` |
 | `auto_equip` / `auto_equip_storage` | true | 背包/仓库自动换装 |
-| `equip_smart` / `equip_power_tolerance_pct` | true / 0.0 | 智能换装及允许的总战力回撤 |
+| `equip_smart` | true | 智能换装（DPS/EHP 全属性评估；关闭则只看纸面战力） |
+| `equip_eval_dps_weight` / `equip_eval_ehp_weight` | 0.75 / 0.25 | 综合评分权重 |
+| `equip_eval_min_score_gain_pct` / `equip_eval_min_dps_ratio` / `equip_eval_min_ehp_ratio` | 1.0 / 0.98 / 0.85 | 换装门槛（综合提升%、DPS 保底、EHP 保底） |
+| `equip_eval_interval_seconds` / `equip_eval_enemy_defense` | 60 / 6000 | 重新扫描间隔 / 破甲评估参考敌人防御 |
 | `auto_stage` | true | 自动推图 / 阵亡回退 |
 | `defeat_back_after` / `push_retry_minutes` | 3 / 120 | 连续阵亡回退 / 推图冷却分钟 |
 | `push_stall_minutes` / `push_retry_power_gain` | 3 / 0.03 | 卡关判定分钟 / 战力涨多少提前重试并试推 |

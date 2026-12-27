@@ -183,10 +183,19 @@
   判定是否更强；空槽用 `combat_power_details(item, slot)` 评分；只有收益 > `equip_min_gain` 才换。
 - **仓库换装**：`auto_equip_storage` 开启时每 `storage_equip_interval_seconds`（默认 60s）扫描仓库中
   可提升战力的装备，需要时自动回城取出并换上（背包满时会先尝试腾格子；腾不出则暂时跳过）。
-- **智能换装**：`equip_smart` 开启时，对纸面战力略低（回撤不超过 `equip_power_tolerance_pct`，默认 0，即绝不接受总战力下降）
-  但有效伤害/技能伤害/异常状态减免等实战属性明显更强的装备也会自动换上（使用 `effective_item_view`）。
-- **防回退保护**：所有自动换装完成后核对游戏显示总战力；如果反而下降则自动换回旧装备并把候选拉黑，
-  避免智能换装被“纸面略高但实战更弱”的旧装备来回换；连续 2 次未生效的候选暂停 30 分钟。
+- **智能换装（DPS/EHP 全属性评估）**：`equip_smart` 开启时，以 `permanent_stats_for(effective_item_view 视图)`
+  重算每件候选换装后的完整总属性，估算 DPS 与 EHP 并加权评分（默认 DPS 0.75 / EHP 0.25）。
+  - 伤害：普攻（伤害×攻速×暴击期望×目标血量阶段倍率×破甲）、旋风斩二段命中
+    （实测一次施放约 1.933×单段倍率）、冷却缩减、Empowerment 平均增益；
+    星座被动计入战争王冠、重击律动、蓄势之力与流血持续伤害（约 0.75×有效伤害）。
+  - 生存：游戏 `defense_curve` 防御曲线、减伤乘算、闪避上限 40%、护盾/回复/
+    Life Bastion 与 Last Breath。
+  - 门槛：综合评分至少 +`equip_eval_min_score_gain_pct`（1%），DPS 比例 ≥ `equip_eval_min_dps_ratio`
+    （0.98），EHP 比例 ≥ `equip_eval_min_ehp_ratio`（0.85）；换装后不因纸面战力下降回退。
+  - 后台线程扫描（每 `equip_eval_interval_seconds` 60s 或换装后重扫），面板可调权重/门槛/间隔；
+    CLI `equip-eval` 可查看当前预测与全部候选（训练假人校验见 CHANGELOG v0.4.25）。
+- **传统战力换装**：`equip_smart=false` 时退回 `combat_power_comparison` / `combat_power_details`
+  纸面战力判定；换装后若总战力下降会换回旧装备（原防回退逻辑）；连续 2 次未生效候选暂停 30 分钟。
 - 槽位支持：基础部位 + 双耳环（`earring_1/2`）+ 双戒指（`ring_1/2`）+ 翅膀等游戏出现过的槽位。
 - 跳过：可交易/市场物品、未鉴定/封印装备、职业或等级不满足的装备。
 
@@ -381,8 +390,15 @@
 | `auto_equip_storage` | true | 自动换装（仓库） |
 | `storage_equip_interval_seconds` | 60 | 仓库换装扫描间隔 |
 | `equip_min_gain` | 0.0 | 换装最小战力提升 |
-| `equip_smart` | true | 智能换装（实战属性明显更好也换） |
-| `equip_power_tolerance_pct` | 0.0 | 智能换装允许的总战力回撤（默认 0） |
+| `equip_smart` | true | 智能换装（按总属性 DPS/EHP 评估；关闭退回纸面战力） |
+| `equip_power_tolerance_pct` | 0.0 | 旧版智能换装容差（仅兼容保留） |
+| `equip_eval_dps_weight` | 0.75 | DPS/EHP 综合评分 DPS 权重 |
+| `equip_eval_ehp_weight` | 0.25 | DPS/EHP 综合评分 EHP 权重 |
+| `equip_eval_min_score_gain_pct` | 1.0 | 综合评分最低提升 % |
+| `equip_eval_min_dps_ratio` | 0.98 | 换装后 DPS 保底比例 |
+| `equip_eval_min_ehp_ratio` | 0.85 | 换装后 EHP 保底比例 |
+| `equip_eval_interval_seconds` | 60 | 重新扫描评估间隔 |
+| `equip_eval_enemy_defense` | 6000.0 | 破甲评估参考敌人防御 |
 | `auto_sell` | true | 自动出售装备换金币 |
 | `auto_clean_storage` | true | 占用高时自动清理仓库低稀有度旧装备（取出卖给商店） |
 | `sell_rarity` | Common | 出售到这一稀有度（含） |

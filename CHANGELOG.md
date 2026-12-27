@@ -6,6 +6,34 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.25 — 智能换装改为按角色总属性评估 DPS/EHP（训练假人校准）
+
+- **智能换装升级为 DPS/EHP 评估**：`equip_smart` 开启时对背包/仓库每件可换装备调用
+  `HeroState.permanent_stats_for` 重算换装后的完整总属性（`effective_item_view` 视图、
+  双耳环/双戒指逐槽尝试、等级/职业/可装备校验），用游戏公式计算 DPS/EHP，再按
+  `equip_eval_dps_weight`（默认 0.75）/ `equip_eval_ehp_weight`（默认 0.25）加权。
+- **伤害模型**：基础攻击（damage×攻速×暴击期望×目标血量阶段倍率×破甲）、二段旋风斩
+  （游戏内一次施放命中两段，约 1.933×单段倍率）、技能冷却缩减、Empowerment 平均增益；
+  并从星座被动计入战争王冠（>70% 生命 +8%）、重击律动（每 3 次普攻 +22%）、蓄势之力
+  （每 6 次普攻 +18%）、流血持续伤害（约 0.75×有效伤害）。
+- **生存模型**：与游戏 `defense_curve.gd` 一致的防御曲线（4000 防御封顶 90% 减伤）、
+  敌方/受伤减伤乘算、闪避上限 40%、护盾与回复/生命再生、Life Bastion/Last Breath 收益。
+- **换装门槛**：综合评分至少 +`equip_eval_min_score_gain_pct`（默认 1%），且
+  DPS 不低于当前 `equip_eval_min_dps_ratio`（0.98）、EHP 不低于
+  `equip_eval_min_ehp_ratio`（0.85）；换装后不再按纸面总战力下降回退。
+- **性能与缓存**：评估在后台线程运行，不阻塞挂机主循环；按等级/总战力/当前装备签名
+  缓存结果，每 `equip_eval_interval_seconds`（默认 60s）或换装后重扫；面板新增权重/
+  门槛/扫描间隔设置。
+- **CLI**：新增 `MLIAssistant.exe equip-eval [--all] [--json] [--enemy-defense N]`，
+  打印当前预测 DPS/EHP 与各候选装备的 DPS/EHP/综合收益。
+- **训练假人校验**：bridge 新增只读 `texts` 命令；利用训练场 `_sample_times/_sample_damage`
+  逐条伤害记录实测：更换武器 `drop_11577→drop_15269` 实测 DPS −28.3%，模型预测
+  −29.4%；恢复后与换风语耳环长时实测提升约 2%（模型预测 +3.4%）；训练假人防御 0 且
+  始终满血，只用于校验满血阶段，受伤/斩杀倍率已用游戏 `combat_damage_rules` /
+  `target_health_damage` 直接调用核对为受伤两项乘算、40% 以下再乘斩杀。
+- **换装日志/面板**：日志改为输出 `DPS +x% / EHP +x% / 综合 +x%`；面板「智能换装」开关
+  与新增数值项即时生效；`equip_smart=false` 时退回原纸面战力换装。
+
 ## v0.4.24 — 修复自动换装：Steam 装备异步等待、双饰品槽比较与失败重试
 
 - **修复 Steam 来源装备换装被误判失败**：游戏 1.1.6 中 `HeroState.equip`/界面换装对
