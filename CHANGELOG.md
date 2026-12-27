@@ -6,6 +6,23 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.27 — 修复第 8 关等未通关关卡 `explore()` 被静默忽略、卡在旧关卡
+
+- **根因 1**：游戏 1.1.6 的 `adventure_flow.explore(stage)` 对**尚未通关的下一关**
+  （如已通 7 关后的第 8 关）会直接忽略，不发 `/v1/runs/start`；bridge 却把请求当成成功，
+  既用 `_is_running` 误判在打，又回退打开地图（1.1.6 已没有 `level_popup.gd`，会一直
+  停在打开的地图上），助手每 45 秒重试一次，看起来永远进不去。
+- **根因 2**：游戏的 `auto_repeat=true` 会把 `auto_advance` 重置为 false；bridge
+  `_set_auto` 先设 advance 再设 repeat，导致助手推图时设置了两个 true，最终只留下
+  repeat，旧关卡通关后立刻自动重开旧关卡。
+- **修复**：`_start_stage` 统一改调游戏内部 `adventure_flow._travel(stage, \"\", 60000, 0)`
+  （带 60 秒加载超时，覆盖 server 503 重试与 creatures 预载，实测可进入第 8 关）；
+  `_set_auto` 改为先 repeat 后 advance，同时为 true 时 advance 优先；`_is_running`
+  在 `active_level<=0` 时一律视为未运行；pending 失败不再打开地图回退，只记录后由助手
+  45 秒窗口重试。
+- 配合 hong_kong 中继线路（`probe-sg/aws` 高峰 503 更频繁）：`/v1/runs/start`、claim
+  的 503 重试耗时从 ~11–30 秒降到 2–6 秒且能成功进入关卡；单次请求、不重叠。
+
 ## v0.4.26 — 修复进关卡反复失败：避免重叠开局请求加重服务器 503
 
 - **根因**：服务器对 `/v1/runs/start` 返回 503 时游戏会自己重试 4 次（约 30 秒），

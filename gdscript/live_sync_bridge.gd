@@ -1450,11 +1450,15 @@ func _museum_upgrade(req: Dictionary) -> Dictionary:
 # Is a combat run actually in progress?  After a clear the stage stays
 # selected, so the stage number alone would say "running" forever.
 func _is_running() -> bool:
+	# 不在关卡里（城镇/回城/加载超时退回岛屿）绝不能因为旧的 _run_active
+	# 标记仍为 true 而误判“正在打”。
+	if _active_level() <= 0:
+		return false
 	if _run_active:
 		return true
 	if _run_seen:
 		return false
-	return _active_level() > 0
+	return true
 
 
 func _rarity_rank(name: String) -> int:
@@ -1889,12 +1893,15 @@ func _set_auto(req: Dictionary) -> Dictionary:
 	if flow == null:
 		return _error("adventure_flow not found")
 	var applied := {}
-	if req.has("auto_advance") and flow.has_method("_set_auto_advance"):
-		flow.call("_set_auto_advance", bool(req.get("auto_advance")))
-		applied["auto_advance"] = bool(req.get("auto_advance"))
+	# 游戏里 auto_repeat=true 会把 auto_advance 置回 false（两者互斥）。
+	# 先设 repeat 再设 advance，保证同时传入时 advance 优先；只想要 repeat 时
+	# 调用方传 auto_advance=false 即可保持 repeat=true。
 	if req.has("auto_repeat") and flow.has_method("_set_auto_repeat"):
 		flow.call("_set_auto_repeat", bool(req.get("auto_repeat")))
 		applied["auto_repeat"] = bool(req.get("auto_repeat"))
+	if req.has("auto_advance") and flow.has_method("_set_auto_advance"):
+		flow.call("_set_auto_advance", bool(req.get("auto_advance")))
+		applied["auto_advance"] = bool(req.get("auto_advance"))
 	_log("auto %s" % str(applied))
 	return _reply(applied)
 
@@ -1994,30 +2001,33 @@ func _start_stage(req: Dictionary) -> Dictionary:
 		return _error("stage must be a positive int")
 	if not bool(_hero.call("can_enter_stage", stage)):
 		return _error("stage %d is locked" % stage)
-	# the game's own entry point: explore(stage, repeat_automatically)
+	# 1.1.6 中 adventure_flow.explore() 对未通关的下一关会静默忽略（连网络请求
+	# 都不发）；而 _travel() 是游戏自己切图/开车用的内部方法，带 60 秒加载超时
+	# 时对已通关/未通关关卡、以及关卡进行中切换都有效。统一走 _travel()。
+	var flow = _flow()
+	if flow != null and flow.has_method("_travel"):
+		flow.call("_travel", stage, "", 60000, 0)
+		_run_stage = stage
+		_run_active = true
+		_run_seen = true
+		_last_signal = "travel:%d" % stage
+		_log("stage %d travel() requested" % stage)
+		_pending_stage = stage
+		_pending_step = 10
+		_pending_at = Time.get_ticks_msec()
+		return _reply({"stage": stage, "via": "travel"})
+	# 老版本兜底：退回 explore()
 	if _explore(stage):
 		_run_stage = stage
 		_run_active = true
 		_run_seen = true
 		_last_signal = "explore:%d" % stage
 		_log("stage %d explore() requested" % stage)
-		# verify in a moment, otherwise fall back to the map/popup route
 		_pending_stage = stage
 		_pending_step = 10
 		_pending_at = Time.get_ticks_msec()
 		return _reply({"stage": stage, "via": "explore"})
-	var map = _find_by_script("adventure_map.gd")
-	if map == null:
-		return _error("adventure_map not found")
-	if not bool(map.get("is_open")):
-		map.call("open")
-	# the map needs a frame to lay out its markers, so the actual start is
-	# performed from _process() on the next frame.
-	_pending_stage = stage
-	_run_stage = stage
-	_last_signal = "start:%d" % stage
-	_log("start stage %d requested" % stage)
-	return _reply({"stage": stage, "queued": true})
+	return _error("adventure_flow._travel not available")
 
 
 func _try_start_pending() -> void:
@@ -2043,14 +2053,14 @@ func _try_start_pending() -> void:
 	if map == null:
 		return
 	if _pending_step == 10:
-		# did explore() actually start the stage?
+		# did _travel() actually start the stage? 1.1.6 没有 level_popup.gd，
+		# 旧的回退到地图逻辑会卡在打开的地图上；这里只记录，由助手稍后重试。
 		if _active_level() == _pending_stage:
-			_log("stage %d running via explore()" % _pending_stage)
-			_pending_step = 0
-			_pending_stage = 0
-			return
-		_log("explore() did not start stage %d, falling back to the map" % _pending_stage)
+			_log("stage %d running via travel()" % _pending_stage)
+		else:
+			_log("stage %d did not start via travel()" % _pending_stage)
 		_pending_step = 0
+		_pending_stage = 0
 		return
 	if _pending_step == 0:
 		if not bool(map.get("is_open")):
