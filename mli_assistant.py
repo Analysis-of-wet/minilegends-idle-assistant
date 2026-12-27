@@ -310,6 +310,31 @@ def build_achievement_state(progress: dict[str, Any], owned_ids: list[Any],
     }
 
 
+_MUSEUM_ORDERS: dict[str, Any] | None = None
+
+
+def museum_orders_meta() -> dict[str, Any]:
+    """Load museum order requirements from the game pck (cached)."""
+    global _MUSEUM_ORDERS
+    if _MUSEUM_ORDERS is not None:
+        return _MUSEUM_ORDERS
+    orders: dict[str, Any] = {}
+    try:
+        import mli_pck_patch as _pck
+        files = _pck.read_pck_files(str(pck_path()), ["data/museum-orders.json"])
+        data = json.loads(files["data/museum-orders.json"].decode("utf-8"))
+        raw = data.get("orders") if isinstance(data, dict) else data
+        if isinstance(raw, list):
+            orders = {str(o.get("id")): o for o in raw
+                      if isinstance(o, dict) and o.get("id")}
+        elif isinstance(raw, dict):
+            orders = raw
+    except BaseException:
+        orders = {}
+    _MUSEUM_ORDERS = orders
+    return orders
+
+
 RARITY_ORDER = {"Common": 0, "Uncommon": 1, "Rare": 2, "Epic": 3, "Legendary": 4, "Excellent": 5}
 
 DEFAULT_RULES: dict[str, Any] = {
@@ -4798,6 +4823,67 @@ class Automation:
                 "blocked_by_upgrade": scan.get("blocked_by_upgrade", 0),
             }
 
+    def _museum_bad_item(self, iid: str, now: float) -> bool:
+        return now < self._museum_bad_orders.get("item:" + str(iid), 0.0)
+
+    def _museum_mark_bad_items(self, picks: list[str], now: float) -> None:
+        for iid in picks:
+            if iid:
+                self._museum_bad_orders["item:" + str(iid)] = now + 1800
+        save_museum_bad_orders(self._museum_bad_orders)
+
+    def _museum_clear_bad_items(self, picks: list[str]) -> None:
+        changed = False
+        for iid in picks:
+            if self._museum_bad_orders.pop("item:" + str(iid), None) is not None:
+                changed = True
+        if changed:
+            save_museum_bad_orders(self._museum_bad_orders)
+
+    def _museum_picks_for(self, bridge: Bridge, oid: str, ctx: dict[str, Any],
+                          now: float, fallback: list[Any] | None = None) -> list[str]:
+        """为某个展品挑可捐候选，跳过服务器已拒绝过的物品，优先 registered。"""
+        orders = museum_orders_meta()
+        order = orders.get(oid) if isinstance(orders, dict) else None
+        reqs = order.get("requirements") if isinstance(order, dict) else None
+        if not isinstance(reqs, list) or not reqs:
+            picks = [str(x) for x in (fallback or []) if x]
+            return [p for p in picks if not self._museum_bad_item(p, now)]
+        progress = (((ctx.get("progress") or {}).get(oid) or {})
+                    if isinstance(ctx, dict) else {})
+        picks: list[str] = []
+        for rq in reqs:
+            if not isinstance(rq, dict):
+                continue
+            rid = str(rq.get("id") or "")
+            if not rid:
+                continue
+            try:
+                if float(progress.get(rid, 0.0) or 0.0) >= 1.0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            res = bridge.call("call", method="museum_candidates", args=[oid, rid, ctx])
+            cs = res.get("result") if isinstance(res.get("result"), list) else []
+            chosen = ""
+            fallback_id = ""
+            for cand in cs:
+                if not isinstance(cand, dict):
+                    continue
+                cid = str(cand.get("id") or "")
+                if not cid or self._museum_bad_item(cid, now):
+                    continue
+                if bool(cand.get("registered", False)):
+                    chosen = cid
+                    break
+                if not fallback_id:
+                    fallback_id = cid
+            if not chosen:
+                chosen = fallback_id
+            if chosen:
+                picks.append(chosen)
+        return picks
+
     def tick_museum(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """点亮博物馆展品，同时为公会“博物馆捐赠”契约留余量。
 
@@ -4863,6 +4949,28 @@ class Automation:
         if not targets:
             self._museum_hold_stage = False
             return False
+        # 每个展品都可能有多件同模板候选：服务器只认部分回执。这里按候选逐一
+        # 排除服务器拒绝过的物品，而不是因为第一件不认就把整个展品封 30 分钟。
+        try:
+            ctx_res = bridge.call("call", method="museum_candidate_context")
+            ctx = ctx_res.get("result") if isinstance(ctx_res.get("result"), dict) else {}
+        except BridgeError:
+            ctx = {}
+        planned: list[tuple[dict[str, Any], list[str]]] = []
+        for row in targets:
+            oid = str(row.get("id") or "")
+            if not oid:
+                continue
+            picks = self._museum_picks_for(bridge, oid, ctx, now, row.get("items"))
+            if picks:
+                planned.append((row, picks))
+        if not planned:
+            self._museum_hold_stage = False
+            note = "bad_items"
+            if note != self._museum_reserve_note:
+                self._museum_reserve_note = note
+                log_line("博物馆可捐展品需要的物品服务器都不认（已按物品冷却），稍后再试")
+            return False
         # 1.0.4：战斗中捐赠返回 status=battle（被拒绝），必须先回城
         try:
             town = bridge.call("call", method="constellation_in_town").get("result") is True
@@ -4883,49 +4991,77 @@ class Automation:
             self._museum_hold_stage = False
             return False
         lit = 0
-        for row in targets:
+        failed = False
+        for row, picks in planned:
             oid = str(row.get("id") or "")
-            if not oid:
-                continue
-            try:
-                prog_before = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
-            except BridgeError:
-                prog_before = None
-            res = bridge.call("museum_light", order_id=oid)
-            got_lit = False
-            for r in res.get("lit", []):
-                got_lit = True
-                lit += 1
-                log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}")
-            for r in res.get("pending", []):
-                # pending 只是已提交，等服务器确认（progress 变化）才算成功
-                ok = False
-                deadline = time.time() + 12.0
-                while time.time() < deadline:
-                    time.sleep(1.0)
-                    try:
-                        prog_now = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
-                    except BridgeError:
+            for iid in picks:
+                if need > 0 and lit >= need:
+                    break
+                if not iid:
+                    continue
+                try:
+                    prog_before = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
+                except BridgeError:
+                    prog_before = None
+                try:
+                    env = bridge.call("call", method="donate_to_museum_many",
+                                      args=[oid, [iid]])
+                except BridgeError as exc:
+                    log_line(f"博物馆捐赠请求失败 {oid}：{exc}")
+                    failed = True
+                    break
+                if not env.get("ok"):
+                    log_line(f"博物馆点亮失败 {oid}：{env.get('error') or '请求失败'}")
+                    failed = True
+                    break
+                res = env.get("result")
+                status = str(res.get("status", "")) if isinstance(res, dict) else ""
+                fail_statuses = {"battle", "offline", "error", "failed", "invalid",
+                                 "rejected", "inventory_stale", "unavailable", "busy",
+                                 "no_candidates", "locked", "item_not_owned"}
+                if isinstance(res, bool) and not res:
+                    log_line(f"博物馆点亮失败 {oid}：服务器拒绝")
+                    failed = True
+                    break
+                if not isinstance(res, dict):
+                    log_line(f"博物馆点亮失败 {oid}：无效响应")
+                    failed = True
+                    break
+                if status in fail_statuses:
+                    log_line(f"博物馆点亮失败 {oid}：{status}")
+                    if status in ("item_not_owned", "invalid"):
+                        self._museum_mark_bad_items([iid], now)
+                    failed = True
+                    break
+                if status == "pending":
+                    # pending 只是已提交，等服务器确认（progress 变化）才算成功
+                    ok = False
+                    deadline = time.time() + 12.0
+                    while time.time() < deadline:
+                        time.sleep(1.0)
+                        try:
+                            prog_now = (bridge.call("call", method="museum_progress").get("result") or {}).get(oid)
+                        except BridgeError:
+                            continue
+                        if prog_now != prog_before:
+                            ok = True
+                            break
+                    if ok:
+                        lit += 1
+                        self._museum_clear_bad_items([iid])
+                        log_line(f"博物馆点亮 {oid}，消耗 {[iid]}（服务器已确认）")
                         continue
-                    if prog_now != prog_before:
-                        ok = True
-                        break
-                if ok:
-                    got_lit = True
-                    lit += 1
-                    self._museum_bad_orders.pop(oid, None)
-                    save_museum_bad_orders(self._museum_bad_orders)
-                    log_line(f"博物馆点亮 {r.get('order')}，消耗 {r.get('items')}（服务器已确认）")
-                else:
-                    self._museum_bad_orders[oid] = time.time() + 1800
-                    save_museum_bad_orders(self._museum_bad_orders)
-                    log_line(f"博物馆捐赠未确认 {r.get('order')}（物品 {r.get('items')} "
-                             "可能服务器不认/未登记，30 分钟内不再尝试该展品）")
-            errs = res.get("errors", [])
-            for r in errs:
-                log_line(f"博物馆点亮失败 {r.get('order')}：{r.get('error')}")
-            if errs and not got_lit:
-                break           # 服务器/在线动作未就绪，下一轮再试，别连续刷失败
+                    self._museum_mark_bad_items([iid], now)
+                    log_line(f"博物馆捐赠未确认 {oid}（物品 {[iid]} "
+                             "可能服务器不认/未登记，30 分钟内不再用该物品）")
+                    failed = True
+                    break
+                # 其它非失败状态视为已提交成功
+                lit += 1
+                self._museum_clear_bad_items([iid])
+                log_line(f"博物馆点亮 {oid}，消耗 {[iid]}")
+            if failed or (need > 0 and lit >= need):
+                break
         if need > 0 and lit > 0:
             self.guild_museum_need = max(0, need - lit)
             # 捐赠进度可能要等服务器同步，给 60 秒宽限，避免重复捐赠
