@@ -29,6 +29,7 @@ with NOPs.  The original exe is kept next to it as MiniLegendsIdle.exe.bak.
 """
 import hashlib
 import os
+import re
 import shutil
 import struct
 import sys
@@ -425,13 +426,12 @@ def _find_exe_check(exe):
     if str_va is None:
         return None
 
-    # xref: lea r9, [rip+disp] -> ERROR_TEXT
+    # xref: lea r9, [rip+disp] -> ERROR_TEXT (regex scan at C speed)
     xrefs = []
-    for i in range(len(text) - 7):
-        if (text[i] & 0xF0) != 0x40 or text[i + 1] != 0x8D:
-            continue
-        if (text[i + 2] & 0xC7) != 0x05:
-            continue
+    for match in re.finditer(rb"[\x40-\x4f]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", text):
+        i = match.start()
+        if i + 7 > len(text):
+            break
         disp = struct.unpack_from("<i", text, i + 3)[0]
         va = text_va + i
         tgt = va + 7 + disp
@@ -440,8 +440,9 @@ def _find_exe_check(exe):
 
     for x in xrefs:
         # `call validator; test al,al; je error_block`
-        for i in range(7, len(text) - 6):
-            if text[i] != 0x0F or not (0x80 <= text[i + 1] <= 0x8F):
+        for match in re.finditer(rb"\x0f[\x80-\x8f]", text):
+            i = match.start()
+            if i < 7 or i + 6 > len(text):
                 continue
             rel = struct.unpack_from("<i", text, i + 2)[0]
             va = text_va + i

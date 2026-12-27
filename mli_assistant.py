@@ -6011,8 +6011,8 @@ def ensure_bridge() -> bool:
     if bridge_installed():
         return True
     if game_running():
-        log_line("游戏正在运行，无法注入 bridge")
-        log_line("请完全退出游戏后重新启动助手（第一次使用才需要这一步）")
+        log_line("游戏正在运行且资源包未注入（常见于游戏刚更新）")
+        log_line("稍后会自动关闭游戏、重新注入 bridge 并重启，无需手动处理")
         return False
     log_line("检测到游戏资源包未注入，正在安装 bridge…")
     tool = find_pack_tool()
