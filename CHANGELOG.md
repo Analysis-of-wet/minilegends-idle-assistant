@@ -6,6 +6,19 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.26 — 修复进关卡反复失败：避免重叠开局请求加重服务器 503
+
+- **根因**：服务器对 `/v1/runs/start` 返回 503 时游戏会自己重试 4 次（约 30 秒），
+  但 bridge 的 `_try_start_pending` 只等 12 秒就判「explore 没启动」并回退地图
+  再调用 `_request_auto_repeat`；助手 `just_requested` 窗口只有 20 秒也会重发
+  `start_stage`。多条开局请求同时排队产生 `409 revision_conflict`、队列 19 秒，
+  进一步加重 503（`retry_exhausted` → `explore() did not start ... falling back`）。
+- **修复**：bridge 的 pending 等待从 12 秒提高到 40 秒（覆盖游戏 30 秒重试周期，
+  成功则清 pending 不回退）；助手等待窗口从 20 秒提高到 45 秒，且同一目标关请求后
+  在窗口内直接返回，不再叠加 explore/auto-repeat 请求。
+- 仍保留服务器偶发 503 时的游戏自身重试与 bridge 回退地图兜底；只是不再人为制造
+  并发请求和 revision 冲突。建议继续观察高峰时段服务器 503 是否减少。
+
 ## v0.4.25 — 智能换装改为按角色总属性评估 DPS/EHP（训练假人校准）
 
 - **智能换装升级为 DPS/EHP 评估**：`equip_smart` 开启时对背包/仓库每件可换装备调用

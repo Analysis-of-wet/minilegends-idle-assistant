@@ -2027,9 +2027,10 @@ func _try_start_pending() -> void:
 	var now := Time.get_ticks_msec()
 	var delay := 400
 	if _pending_step == 10:
-		# 1.0.1 起 explore() 之后 active_level 要 ~10 秒才更新，1.5 秒会被
-		# 判成「没启动」，然后回退地图流程、助手 20 秒后又重发，卡死循环
-		delay = 12000
+		# 探索请求在服务端遇到 503 时游戏自己会重试约 30 秒（4 次），
+		# 12 秒就判失败回退地图会再发一条 auto-repeat/explore，和原请求
+		# 叠成 409 revision_conflict + 队列拥塞；这里等到 40 秒再回退。
+		delay = 40000
 	if _pending_mode == "boss":
 		delay = 900
 	if now - _pending_at < delay:

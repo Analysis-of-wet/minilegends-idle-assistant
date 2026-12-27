@@ -2292,6 +2292,7 @@ class Automation:
         self._last_defeated = -1
         self._last_defeated_at = 0.0
         self._stage_requested_at = 0.0
+        self._stage_seen_running = False
         self.last_sell = 0.0
         self.last_material_sell = 0.0
         self.last_clean_storage = 0.0
@@ -4986,6 +4987,7 @@ class Automation:
                     self.last_bench_check = 0.0
                 self._stage_requested_at = now
                 self._last_target = fallback
+                self._stage_seen_running = False
                 bridge.call("start_stage", stage=fallback)
                 log_line(f"连续 {back_after} 次阵亡 -> 回退关卡 {fallback} 挂机，"
                          f"{rules.get('push_retry_minutes', 120)} 分钟后再试推图")
@@ -5022,6 +5024,7 @@ class Automation:
             save_push_retry(self.next_push_at, power)
             self._stage_requested_at = now
             self._last_target = new_farm
+            self._stage_seen_running = False
             bridge.call("start_stage", stage=new_farm)
             log_line(f"关卡 {died_stage} 连续 {back_after} 次阵亡 -> 标记为不安全 1 小时，"
                      f"改去关卡 {new_farm} 挂机")
@@ -5100,6 +5103,7 @@ class Automation:
                             self.last_bench_check = 0.0
                         bridge.call("auto", auto_advance=False, auto_repeat=True)
                         self._last_target = farm
+                        self._stage_seen_running = False
                         bridge.call("start_stage", stage=farm)
                         return
 
@@ -5108,13 +5112,22 @@ class Automation:
         # explore(target)，把正在进行的切换打断（实测在 44 关连续刷了 85 秒）。
         # run_stage 只用在一个时间窗内 —— 它不会随切关自动更新，放久了会把
         # 别的关卡（例如首领巡回的 43）误认成「已经在打 44」。
-        just_requested = (run_stage == target and now - self._stage_requested_at < 20.0)
-        if running and (active == target or just_requested):
+        if running and active == target:
+            self._stage_seen_running = True
+            return
+        # 等待窗口覆盖 bridge 的 40 秒服务端重试回退周期，避免在游戏还在重试
+        # /v1/runs/start 时又叠一条 explore 请求（会产生 409 revision_conflict
+        # 并把经济请求队列顶到十几秒，让 503 更难恢复）。
+        # 一旦这一轮已经真正跑起来过（_stage_seen_running），关卡打完关闭后
+        # 立即允许下一次开局，不能把快速关卡拖慢 45 秒。
+        just_requested = (run_stage == target and now - self._stage_requested_at < 45.0)
+        if just_requested and not self._stage_seen_running:
             return
 
         # Nothing is running any more (the stage was cleared or we died) or
         # we are on the wrong stage -> move on.
         bridge.call("auto", auto_repeat=True, auto_advance=(target == frontier and not frontier_blocked))
+        self._stage_seen_running = False
         res = bridge.call("start_stage", stage=target)
         self.last_push = now
         self._stage_requested_at = now
@@ -5150,6 +5163,7 @@ class Automation:
                 if alt > 0 and alt != target:
                     self._stage_requested_at = now
                     self._last_target = alt
+                    self._stage_seen_running = False
                     bridge.call("start_stage", stage=alt)
                     log_line(f"改去关卡 {alt} 挂机")
             else:
