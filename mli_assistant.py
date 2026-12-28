@@ -1697,31 +1697,84 @@ def evaluate_equipment(bridge: Bridge, rules: dict[str, Any],
     return {"ok": True, "sig": sig, "candidates": out, "meta": meta}
 
 
+def _storage_free_page(bridge: Bridge) -> int:
+    """返回仓库里第一个还有空位的页号（每页 60 格；page0 满时要用 page1）。"""
+    try:
+        status = bridge.call("status")
+        items = bridge.call("storage").get("items") or []
+        props = bridge.call("props").get("props") or {}
+    except BridgeError:
+        return -1
+    cap = int(status.get("storage_cap") or 0)
+    pages = int(props.get("STORAGE_PAGES") or 2)
+    if cap <= 0:
+        return -1
+    if pages <= 0:
+        pages = 1
+    page_size = max(1, cap // pages)
+    occupied: set[int] = set()
+    for it in items:
+        try:
+            occupied.add(int(it.get("slot")))
+        except (TypeError, ValueError):
+            pass
+    for page in range(pages):
+        start = page * page_size
+        end = min(cap, start + page_size)
+        if any(i not in occupied for i in range(start, end)):
+            return page
+    return -1
+
+
 def _free_bag_slot(bridge: Bridge) -> bool:
-    """背包满时把一个不重要的物品存进仓库腾一格（优先材料，其次低等级装备）。"""
+    """背包满时把一个不重要的物品存进仓库腾一格（优先材料，其次低等级装备）。
+
+    仓库分页：deposit_item(index, page) 只能存进指定页，page0 满时固定传 0
+    会一直 false（v0.4.29 修复）。这里自动选择有空位的页并逐个尝试候选。
+    """
+    page = _storage_free_page(bridge)
+    if page < 0:
+        return False
+    keep = set()
+    try:
+        keep = museum_keep_ids(bridge)
+    except Exception:
+        keep = set()
     try:
         bag = bridge.call("bag").get("items") or []
-        mats = [x for x in bag if str(x.get("kind") or "") == "material" and not x.get("locked")]
-        if mats:
-            item = mats[0]
-        else:
-            cands = [x for x in bag
-                     if str(x.get("kind") or "") not in NOT_EQUIPMENT_KINDS
-                     and not x.get("locked") and not x.get("equipped")]
-            if not cands:
-                return False
-            cands.sort(key=lambda x: (int(RARITY_ORDER.get(str(x.get("rarity") or ""), 9)),
-                                      int(x.get("item_level") or 0)))
-            item = cands[0]
-        iid = str(item.get("id"))
-        res = bridge.call("call", method="deposit_item", args=[int(item["slot"]), 0])
-        if res.get("result") is not True:
-            return False
-        time.sleep(0.6)
-        inv = (bridge.call("props").get("props") or {}).get("inventory") or []
-        return iid not in inv
+        mats = [x for x in bag
+                if str(x.get("kind") or "") == "material" and not x.get("locked")
+                and str(x.get("id") or "") not in keep]
+        gear = [x for x in bag
+                if str(x.get("kind") or "") not in NOT_EQUIPMENT_KINDS
+                and not x.get("locked") and not x.get("equipped")
+                and str(x.get("id") or "") not in keep]
+        gear.sort(key=lambda x: (int(RARITY_ORDER.get(str(x.get("rarity") or ""), 9)),
+                                 int(x.get("item_level") or 0)))
+        candidates = mats + gear
     except BridgeError:
         return False
+    for item in candidates[:12]:
+        iid = str(item.get("id"))
+        try:
+            res = bridge.call("call", method="deposit_item",
+                              args=[int(item["slot"]), page])
+        except BridgeError:
+            continue
+        moved = bool(res.get("ok") and res.get("result") is True)
+        # 某些版本调用返回 false 但服务端状态稍后会变，轮询一下背包确认
+        deadline = time.time() + (1.5 if moved else 0.5)
+        while time.time() < deadline:
+            time.sleep(0.25)
+            try:
+                inv = (bridge.call("props").get("props") or {}).get("inventory") or []
+            except BridgeError:
+                break
+            if iid not in inv:
+                return True
+        if moved:
+            return True
+    return False
 
 
 def museum_keep_ids(bridge: Bridge) -> set[str]:
@@ -2327,6 +2380,8 @@ class Automation:
         self._storage_cmp_cache: dict[str, Any] = {}
         self._storage_equip_logged = ""
         self._storage_equip_trip = False
+        self._storage_equip_retry_after = 0.0
+        self._storage_full_logged_at = 0.0
         self.bench_proc = None
         self._bench_fh = None
         self.last_bench_check = 0.0
@@ -4094,6 +4149,8 @@ class Automation:
     def tick_equip_storage(self, bridge: Bridge, rules: dict[str, Any]) -> bool:
         """仓库里有更好装备时回城取出并换上；返回 True 表示这轮先别开局。"""
         now = time.time()
+        if now < self._storage_equip_retry_after:
+            return False
         smart = bool(rules.get("equip_smart", True))
         interval = float(rules.get("storage_equip_interval_seconds", 60))
         if smart:
@@ -4167,8 +4224,12 @@ class Automation:
         free = int(status.get("bag_cap", 50)) - int(status.get("bag_used", 0))
         if free <= 0:
             if not _free_bag_slot(bridge):
-                log_line("背包已满且腾不出格子，暂时无法取仓库里的提升装备")
-                return True
+                self._storage_equip_trip = False
+                self._storage_equip_retry_after = now + 120.0
+                if now - self._storage_full_logged_at >= 300.0:
+                    self._storage_full_logged_at = now
+                    log_line("背包和仓库都腾不出空位，暂时跳过仓库换装（2 分钟后再试，不阻塞挂机）")
+                return False
             time.sleep(0.5)
         res = bridge.call("call", method="withdraw_item", args=[int(best["storage_slot"])])
         if res.get("result") is not True:
@@ -4802,9 +4863,11 @@ class Automation:
                             continue
                         self._clean_skip.add(xid)
                         try:
-                            bridge.call("call", method="deposit_item",
-                                        args=[int(x["slot"]), 0])
-                            time.sleep(0.6)
+                            page = _storage_free_page(bridge)
+                            if page >= 0:
+                                bridge.call("call", method="deposit_item",
+                                            args=[int(x["slot"]), page])
+                                time.sleep(0.6)
                         except BridgeError:
                             pass
                     break
