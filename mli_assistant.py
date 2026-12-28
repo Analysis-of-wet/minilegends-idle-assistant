@@ -5457,10 +5457,11 @@ class Automation:
     def _museum_bad_item(self, iid: str, now: float) -> bool:
         return now < self._museum_bad_orders.get("item:" + str(iid), 0.0)
 
-    def _museum_mark_bad_items(self, picks: list[str], now: float) -> None:
+    def _museum_mark_bad_items(self, picks: list[str], now: float,
+                               seconds: float = 1800.0) -> None:
         for iid in picks:
             if iid:
-                self._museum_bad_orders["item:" + str(iid)] = now + 1800
+                self._museum_bad_orders["item:" + str(iid)] = now + seconds
         save_museum_bad_orders(self._museum_bad_orders)
 
     def _museum_clear_bad_items(self, picks: list[str]) -> None:
@@ -5559,7 +5560,6 @@ class Automation:
         if need > 0:
             ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
             targets = ordered[:min(need, len(ordered))]
-            self._museum_reserve_note = f"guild:{need}"
         elif auto:
             if len(feasible) <= reserve:
                 self._museum_hold_stage = False
@@ -5570,11 +5570,10 @@ class Automation:
                 return False
             ordered = sorted(feasible, key=lambda f: len(f.get("items") or []))
             targets = ordered[reserve:]       # 保留需要物品最少的几个
-            self._museum_reserve_note = f"light:{len(targets)}"
         else:
             self._museum_hold_stage = False
             return False
-        # 被服务器判 item_not_owned 的旧物品展品冷却 30 分钟，避免死循环
+        # 被服务器判 item_not_owned 的旧物品展品冷却 6 小时，避免反复重试（见下方标记）
         targets = [row for row in targets
                    if now >= self._museum_bad_orders.get(str(row.get("id") or ""), 0.0)]
         if not targets:
@@ -5597,11 +5596,14 @@ class Automation:
                 planned.append((row, picks))
         if not planned:
             self._museum_hold_stage = False
+            # 不要在这里重置成 guild:need/light:N，否则每 60 秒都会重复打印同一警告。
             note = "bad_items"
             if note != self._museum_reserve_note:
                 self._museum_reserve_note = note
-                log_line("博物馆可捐展品需要的物品服务器都不认（已按物品冷却），稍后再试")
+                log_line("博物馆：当前可捐展品的候选物品都被服务器拒绝（已冷却跳过；有新装备掉落时会自动再试）")
             return False
+        self._museum_reserve_note = (f"guild:{need}" if need > 0
+                                     else f"light:{len(targets)}")
         # 1.0.4：战斗中捐赠返回 status=battle（被拒绝），必须先回城
         try:
             town = bridge.call("call", method="constellation_in_town").get("result") is True
@@ -5660,7 +5662,11 @@ class Automation:
                     break
                 if status in fail_statuses:
                     log_line(f"博物馆点亮失败 {oid}：{status}")
-                    if status in ("item_not_owned", "invalid"):
+                    if status == "item_not_owned":
+                        # 旧本地回执被服务器永久判不认：冷却 6 小时；新掉落的
+                        # 新物品 id 不受影响，会出现时立即再试。
+                        self._museum_mark_bad_items([iid], now, seconds=21600.0)
+                    elif status == "invalid":
                         self._museum_mark_bad_items([iid], now)
                     failed = True
                     break
@@ -5683,8 +5689,8 @@ class Automation:
                         log_line(f"博物馆点亮 {oid}，消耗 {[iid]}（服务器已确认）")
                         continue
                     self._museum_mark_bad_items([iid], now)
-                    log_line(f"博物馆捐赠未确认 {oid}（物品 {[iid]} "
-                             "可能服务器不认/未登记，30 分钟内不再用该物品）")
+                    log_line(f"博物馆捐赠未确认 {oid}（物品 {[iid]}，"
+                             "服务器未确认，30 分钟内不再用该物品）")
                     failed = True
                     break
                 # 其它非失败状态视为已提交成功
