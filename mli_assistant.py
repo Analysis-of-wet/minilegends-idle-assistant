@@ -2101,73 +2101,73 @@ def _wait_in_bag(bridge: Bridge, item_id: str, timeout: float = 3.0) -> bool:
 
 
 def _sell_at_shop(bridge: Bridge, shop_path: str, slots: list[int]) -> dict[str, Any]:
-    """用游戏商店自己的流程把背包里指定槽位的物品卖掉。
+    """把背包里指定槽位的物品卖给商店（保留旧函数名，供各调用点复用）。
 
-    商店只有背包物品能卖；选品用 _select_sell（按槽位），成交要调两次
-    _transact：第一次进入确认态，第二次才真正扣物品记账。金币由游戏的
-    gold-receipts 结算，会在下次开始/结算关卡时入账。
+    2026-12-31 改为直接调用游戏商店服务 shop_service.sell(state, slot, 1)：
+    以前通过 shop_hud 界面 _set_mode/_select_sell/_transact 连续多轮开/关商店，
+    自动清理仓库时有约 1/3 概率让游戏在 0xc0000005（同一偏移 0xef420b）崩溃
+    （12/26、12/28、12/31 反复出现）。商店服务本身同步返回 "Sold"、扣物品并
+    生成金币回执（下次开始/结算关卡入账），与界面出售走同一套逻辑，但完全
+    不碰 UI 节点，因此不会再触发该崩溃。槽位每次出售后会变化，所以按物品 id
+    逐件重新定位当前槽位。
     """
-    if not shop_path:
-        return {"ok": False, "error": "找不到商店节点 (shop_hud.gd)"}
     if not slots:
         return {"ok": True, "selected": 0}
-
-    def node_call(method: str, args: list[Any] | None = None) -> dict[str, Any]:
-        return bridge.call("callnode", path=shop_path, method=method, args=args or [])
-
-    # 必须先让商店界面构建好：界面没建时直接调 _set_mode 会让游戏访问冲突
-    # 崩溃（实测 0xc0000005）。在城镇 open() 会真正打开界面；在关卡里
-    # open() 不显示界面，但会把 _ui_built 置真，之后同样可以走出售流程。
-    is_open = bridge.call("node", path=shop_path, prop="is_open").get("value") is True
-    ui_built = bridge.call("node", path=shop_path, prop="_ui_built").get("value") is True
-    we_opened = False
-    if not is_open and not ui_built:
-        node_call("open")
-        for _ in range(30):
-            time.sleep(0.15)
-            if bridge.call("node", path=shop_path, prop="is_open").get("value") is True:
-                is_open = True
-                ui_built = True
-                we_opened = True
-                break
-            if bridge.call("node", path=shop_path, prop="_ui_built").get("value") is True:
-                ui_built = True
-                break
-        if not ui_built:
-            return {"ok": False, "error": "商店界面没准备好（open 失败）"}
-
     try:
-        was_buying = bridge.call("node", path=shop_path, prop="_buying").get("value")
-        node_call("_set_mode", [False])          # 切到出售页
-        node_call("_clear_sell_selection")
-        for slot in slots:
-            node_call("_select_sell", [int(slot)])
-        selection = bridge.call("node", path=shop_path, prop="_sale_selection").get("value")
-        if not isinstance(selection, dict) or not selection:
-            node_call("_clear_sell_selection")
-            return {"ok": False, "error": "商店没有选中任何物品", "selected": 0}
-        selected = len(selection)
-        node_call("_transact", [False])
-        time.sleep(0.35)
-        node_call("_transact", [False])
-        time.sleep(0.45)
-        left = bridge.call("node", path=shop_path, prop="_sale_selection").get("value")
-        left_count = len(left) if isinstance(left, dict) else 0
-        if left_count:
-            node_call("_clear_sell_selection")
-        # 恢复原来的买入/出售标签，免得下次玩家打开商店停在出售页
-        if was_buying is True:
-            node_call("_set_mode", [True])
-        if left_count:
-            return {"ok": False, "error": f"还有 {left_count} 件没有卖出",
-                    "selected": selected - left_count}
-        return {"ok": True, "selected": selected}
-    finally:
-        if we_opened:
+        bag = bridge.call("bag").get("items") or []
+    except BridgeError as exc:
+        return {"ok": False, "error": f"读取背包失败：{exc}", "selected": 0}
+    want_slots = {int(s) for s in slots}
+    ids: list[str] = []
+    for it in bag:
+        try:
+            sl = int(it.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        if sl in want_slots:
+            iid = str(it.get("id") or "")
+            if iid:
+                ids.append(iid)
+    if not ids:
+        return {"ok": True, "selected": 0}
+    sold = 0
+    failed = ""
+    for iid in ids:
+        outcome = ""
+        for attempt in range(3):
             try:
-                node_call("close")
-            except BridgeError:
-                pass
+                cur = bridge.call("bag").get("items") or []
+            except BridgeError as exc:
+                outcome = f"读取背包失败：{exc}"
+                break
+            row = next((x for x in cur if str(x.get("id") or "") == iid), None)
+            if row is None:
+                outcome = "gone"
+                break
+            try:
+                res = bridge_service(bridge, "res://hero/shop_service.gd", "sell",
+                                     [int(row["slot"]), 1], True)
+            except BridgeError as exc:
+                outcome = f"出售调用失败：{exc}"
+                break
+            if isinstance(res, str) and res.strip().lower() == "sold":
+                sold += 1
+                outcome = "sold"
+                time.sleep(0.4)
+                break
+            txt = str(res or "").lower()
+            if attempt < 2 and ("transfer in progress" in txt or "try again" in txt):
+                time.sleep(1.0)
+                continue
+            outcome = f"商店拒绝：{res if res not in (None, '') else '无返回'}"
+            break
+        if outcome in ("sold", "gone"):
+            continue
+        failed = outcome or "商店拒绝：无返回"
+        break
+    if failed:
+        return {"ok": False, "error": failed, "selected": sold}
+    return {"ok": True, "selected": sold}
 
 
 # ---------------------------------------------------------- guild claims
