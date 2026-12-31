@@ -12,11 +12,11 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File build.ps1
-    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.32
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.33
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.32",
+    [string]$Version = "0.4.33",
     [switch]$SkipClean
 )
 
@@ -40,6 +40,8 @@ try {
         }
     }
     New-Item -ItemType Directory -Force -Path $OutDir, $BuildDir, (Join-Path $Root 'dist\_exe') | Out-Null
+    $BundledVersionFile = Join-Path $BuildDir 'VERSION.txt'
+    Set-Content -LiteralPath $BundledVersionFile -Value "MLIAssistant $Version" -Encoding UTF8
 
     # ---- 1. 两个单文件 exe ------------------------------------------------
     $pyiCommon = @(
@@ -59,6 +61,7 @@ try {
         '--hidden-import', 'clr',
         '--add-data', ((Join-Path $Root 'assets\panel_icons') + ';assets\panel_icons'),
         '--add-data', ((Join-Path $Root 'gdscript\live_sync_bridge.gd') + ';.'),
+        '--add-data', ($BundledVersionFile + ';.'),
         (Join-Path $Root 'mli_assistant.py')
     )
     python -m PyInstaller @assistantArgs

@@ -27,6 +27,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +45,128 @@ from mli_gamedir import GAME_EXE, PCK_NAME, GameDirNotFound, find_game_dir
 STEAM_URI = f"steam://run/{__import__('mli_gamedir').STEAM_APPID}"
 PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
+
+# ---- 助手自身版本与更新检查 -------------------------------------------
+APP_VERSION = "0.4.33"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
+RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+_UPDATE_LOCK = threading.Lock()
+
+
+def app_version() -> str:
+    """当前助手版本：打包进 exe 的 VERSION.txt > exe 同目录 VERSION.txt > 内置常量。"""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        candidates.append(Path(meipass) / "VERSION.txt")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "VERSION.txt")
+    candidates.append(Path(__file__).resolve().parent / "VERSION.txt")
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        match = re.search(r"(\d+\.\d+(?:\.\d+)?)", text)
+        if match:
+            return match.group(1)
+    return APP_VERSION
+
+
+def _version_tuple(text: Any) -> tuple[int, int, int]:
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    if not match:
+        return (0, 0, 0)
+    return tuple(int(x or 0) for x in match.groups())  # type: ignore[return-value]
+
+
+def _fetch_latest_release(timeout: float = 8.0) -> tuple[dict[str, Any] | None, str]:
+    """请求 GitHub latest release；先直连（不走系统代理），失败再走系统代理。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "MLIAssistant-UpdateCheck",
+    }
+    last_err = ""
+    for use_proxy in (False, True):
+        try:
+            if use_proxy:
+                opener = urllib.request.build_opener()
+            else:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(LATEST_RELEASE_API, headers=headers)
+            with opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict):
+                return data, ""
+            last_err = "响应格式异常"
+        except Exception as exc:  # noqa: BLE001 - 网络错误种类很多，统一转成提示
+            last_err = str(exc)
+    return None, last_err
+
+
+def check_for_update() -> dict[str, Any]:
+    """检查 GitHub Releases 最新版本，只做提示，不自动下载/替换。"""
+    current = app_version()
+    data, err = _fetch_latest_release()
+    if data is None:
+        return {"ok": False, "current": current, "error": f"无法连接 GitHub：{err}"}
+    tag = str(data.get("tag_name") or "").strip()
+    latest = tag.lstrip("vV") or str(data.get("name") or "").strip().lstrip("vV")
+    if not latest:
+        return {"ok": False, "current": current, "error": "最新发布缺少版本号"}
+    has_update = _version_tuple(latest) > _version_tuple(current)
+    assets = data.get("assets") or []
+    zip_url = ""
+    for asset in assets:
+        if isinstance(asset, dict) and str(asset.get("name") or "").lower().endswith(".zip"):
+            zip_url = str(asset.get("browser_download_url") or "")
+            break
+    url = str(data.get("html_url") or RELEASES_PAGE)
+    if not url.startswith(RELEASES_PAGE):
+        url = RELEASES_PAGE
+    notes = str(data.get("body") or "").strip()
+    if len(notes) > 900:
+        notes = notes[:900].rstrip() + "…"
+    return {
+        "ok": True,
+        "current": current,
+        "latest": latest,
+        "tag": tag,
+        "has_update": has_update,
+        "url": url,
+        "zip_url": zip_url,
+        "name": str(data.get("name") or tag),
+        "published_at": str(data.get("published_at") or ""),
+        "notes": notes,
+        "checked_at": time.time(),
+    }
+
+
+def update_check_and_store() -> dict[str, Any]:
+    """执行一次更新检查并写入 STATE，供面板 /api 读取。"""
+    with _UPDATE_LOCK:
+        result = check_for_update()
+        STATE["update"] = result
+    if result.get("ok") and result.get("has_update"):
+        latest = str(result.get("latest") or "")
+        if STATE.get("_update_logged") != latest:
+            STATE["_update_logged"] = latest
+            log_line(f"发现助手新版本 v{latest}（当前 v{result.get('current')}）："
+                     f"{result.get('url') or RELEASES_PAGE}")
+    return result
+
+
+def start_update_check_async() -> None:
+    def _worker() -> None:
+        try:
+            time.sleep(2.0)
+            update_check_and_store()
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
 
 _game_dir: Path | None = None
 
@@ -6512,7 +6636,7 @@ th{color:var(--muted);font-weight:600;font-size:11px}
 <header class="topbar">
   <div class="brand">
     <div class="brand-mark">⚔</div>
-    <div><strong>MINI LEGENDS IDLE <span>挂机助手</span></strong><small>自动挂机 · 飞升 · 公会 · 博物馆 · 狩猎图鉴</small></div>
+    <div><strong>MINI LEGENDS IDLE <span>挂机助手</span></strong><small>v<span id="b-ver">-</span> · 自动挂机 · 飞升 · 公会 · 博物馆 · 狩猎图鉴</small></div>
   </div>
   <div class="topbar-status">
     <span class="pill" id="b-game">游戏 -</span>
@@ -6523,6 +6647,8 @@ th{color:var(--muted);font-weight:600;font-size:11px}
     <span class="pill" id="b-gold">金币 -</span>
   </div>
   <div class="topbar-actions">
+    <span class="hint" id="upd-inline" style="font-size:11px"></span>
+    <button id="btn-update" class="btn ghost" onclick="checkUpdate()">🔄 检查更新</button>
     <button id="btn-pause" class="btn primary" onclick="togglePause()">⏸ 暂停自动化</button>
     <button class="btn ghost" onclick="act('enter')">进入世界</button>
     <button class="btn danger" onclick="act('stop')">退出助手</button>
@@ -6540,6 +6666,15 @@ th{color:var(--muted);font-weight:600;font-size:11px}
   <span id="monitor">● 运行中</span>
 </nav>
 <main>
+<div class="panel" id="update-banner" hidden>
+  <div class="panel-title">🆕 发现助手新版本 <span id="upd-latest"></span> <small id="upd-current"></small></div>
+  <div id="upd-notes" class="hint" style="white-space:pre-wrap;max-height:150px;overflow:auto;line-height:1.7"></div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn gold" onclick="act('open_release')">打开下载页</button>
+    <button class="btn small" onclick="dismissUpdate()">忽略此版本</button>
+    <span class="hint" id="upd-status"></span>
+  </div>
+</div>
 <!-- ============ 概览 ============ -->
 <section class="page" id="page-overview">
   <div class="page-heading">
@@ -6911,9 +7046,40 @@ function gearRows(gear){
       '<td title="'+esc(c.id||'')+'">'+esc(cand)+'</td><td>'+(c.id?Math.round(c.power):'—')+'</td><td>'+(c.id?'+'+Math.round(r.gain):'—')+'</td></tr>';
   }).join('');
 }
+let dismissedUpdate='';
+try{dismissedUpdate=localStorage.getItem('mli_update_dismissed')||'';}catch(e){}
+function renderUpdate(u,ver){
+  const el=document.getElementById('update-banner'); if(!el) return;
+  if(!u||!u.has_update){ el.hidden=true; return; }
+  if(dismissedUpdate&&String(dismissedUpdate)===String(u.latest)){ el.hidden=true; return; }
+  el.hidden=false;
+  const lt=document.getElementById('upd-latest'); if(lt) lt.textContent='v'+(u.latest||'');
+  const cu=document.getElementById('upd-current'); if(cu) cu.textContent='（当前 v'+(u.current||ver||'')+'）';
+  const nt=document.getElementById('upd-notes'); if(nt) nt.textContent=(u.notes||'').replace(/\\r/g,'')||'点击下方按钮前往 GitHub Releases 下载新版本。';
+  const st=document.getElementById('upd-status'); if(st) st.textContent=u.checked_at?('检查于 '+new Date(u.checked_at*1000).toLocaleString()):'';
+}
+async function checkUpdate(){
+  const ib=document.getElementById('upd-inline'); if(ib) ib.textContent='检查中…';
+  const btn=document.getElementById('btn-update'); if(btn) btn.disabled=true;
+  const r=await api('/api/update/check');
+  if(btn) btn.disabled=false;
+  if(r&&r.ok){
+    renderUpdate(r,lastState&&lastState.version);
+    if(ib) ib.textContent=r.has_update?('发现新版本 v'+r.latest):('已是最新 v'+(r.current||''));
+  }else{
+    if(ib) ib.textContent='检查失败：'+((r&&r.error)||'网络不可用');
+  }
+}
+function dismissUpdate(){
+  const u=(lastState&&lastState.update)||{};
+  if(u.latest){dismissedUpdate=String(u.latest);try{localStorage.setItem('mli_update_dismissed',dismissedUpdate);}catch(e){}}
+  renderUpdate(u);
+}
 async function refresh(){
   const d=await api('/api/state');
   lastState=d;
+  const ver=d.version||''; const bv=document.getElementById('b-ver'); if(bv&&ver) bv.textContent=ver;
+  renderUpdate(d.update||{},ver);
   const nr=d.rules||{};
   for(const k in nr){ if(!isRecent(k)) rules[k]=nr[k]; else if(!(k in rules)) rules[k]=nr[k]; }
   const st=d.status||{}, stage=d.stage||{}, ach=d.achievements||{};
@@ -7070,6 +7236,12 @@ class PanelHandler(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             self._json(panel_state())
             return
+        if self.path == "/api/update":
+            self._json(STATE.get("update") or {"ok": False, "current": app_version()})
+            return
+        if self.path == "/api/update/check":
+            self._json(update_check_and_store())
+            return
         if self.path.startswith("/assets/panel_icons/"):
             name = os.path.basename(self.path)
             if name in ("tiles.json", "material_tiles.json", "page_0.webp", "page_1.webp",
@@ -7110,6 +7282,8 @@ class PanelHandler(BaseHTTPRequestHandler):
 def panel_state() -> dict[str, Any]:
     status = STATE.get("status") or {}
     return {
+        "version": app_version(),
+        "update": STATE.get("update") or {},
         "rules": STATE.get("rules") or {},
         "connected": STATE.get("connected", False),
         "loaded": STATE.get("loaded", False),
@@ -7135,6 +7309,15 @@ def panel_state() -> dict[str, Any]:
 
 
 def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any:
+    if action == "open_release":
+        url = str((STATE.get("update") or {}).get("url") or RELEASES_PAGE)
+        if not url.startswith(RELEASES_PAGE):
+            url = RELEASES_PAGE
+        try:
+            webbrowser.open(url)
+            return {"ok": True, "url": url}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
     try:
         bridge = open_bridge(rules)
     except BridgeError as exc:
@@ -7402,6 +7585,7 @@ def cmd_launcher(args: argparse.Namespace) -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     log_line(f"面板地址：{url}")
+    start_update_check_async()
 
     stop = threading.Event()
     global CURRENT_AUTO
@@ -7636,6 +7820,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     thread.start()
     url = f"http://127.0.0.1:{port}/"
     log_line(f"实时面板：{url}")
+    start_update_check_async()
     if rules.get("auto_open_panel", False):
         try:
             webbrowser.open(url)
