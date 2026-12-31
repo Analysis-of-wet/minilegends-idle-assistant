@@ -400,6 +400,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "mail_check_interval_seconds": 180,    # 检查/领取邮箱的间隔
     "auto_claim_achievements": True,  # 成就称号达成条件后自动领取（永久叠加属性加成）
     "achievement_check_interval_seconds": 60,  # 成就进度与领取检查间隔
+    "auto_pvp": True,        # 每日 PvP 斗兽场：自动消耗入场券挑最弱对手对决并领取结算
+    "pvp_interval_seconds": 900,  # 自动 PvP 检查间隔
     "auto_start_game": True, # 游戏没开就自动启动
     "restart_game": True,    # 游戏崩了自动重启
     "auto_open_panel": False,  # run 模式是否自动打开浏览器面板（双击 exe 走原生窗口，不需要浏览器）
@@ -2448,6 +2450,12 @@ class Automation:
         self._last_mail_check = 0.0
         self._mail_path = ""
         self._mail_claim_failed: dict[str, float] = {}
+        self._pvp_next_at = 0.0
+        self._pvp_ctrl_path = ""
+        self._pvp_loadout_ready = False
+        self._pvp_fail_logged_at = 0.0
+        self._pvp_notice_logged = ""
+        self._pvp_summary: dict[str, Any] = {}
 
     # -- game lifecycle ---------------------------------------------------
     def _reinject_bridge(self, why: str) -> bool:
@@ -2743,6 +2751,8 @@ class Automation:
                 return
             self.tick_guild_upgrade(bridge, rules)
             mail_busy = self.tick_mail(bridge, rules, status)
+            if not mail_busy:
+                self.tick_pvp(bridge, rules, status)
             selling_town = False
             if rules.get("auto_sell", True):
                 selling_town = self.tick_sell(bridge, rules)
@@ -3816,6 +3826,428 @@ class Automation:
         if claimed:
             log_line(f"邮箱刷新并领取了 {claimed} 封邮件")
         return worked
+
+    # -- daily pvp (Colosseum) -------------------------------------------
+
+    def _pvp_find(self, bridge: Bridge, suffix: str, depth: int = 4) -> str:
+        try:
+            hits = bridge.call("tree", pattern="", depth=depth).get("hits") or []
+        except BridgeError:
+            return ""
+        for hit in hits:
+            if str(hit.get("script") or "").endswith(suffix):
+                return str(hit.get("path") or "")
+        return ""
+
+    def _pvp_prop(self, bridge: Bridge, path: str, prop: str) -> Any:
+        try:
+            return bridge.call("node", path=path, prop=prop).get("value")
+        except BridgeError:
+            return None
+
+    def _pvp_ensure_loadout(self, bridge: Bridge, ctrl: str) -> bool:
+        """打开一次 PvP 配装窗口检查是否已有进攻配装；没有就让游戏自己的
+        配装界面从史诗以上装备和已装备技能里建一套并保存。"""
+        lo = self._pvp_find(bridge, "ui/pvp_loadouts.gd", 4)
+        if not lo:
+            try:
+                bridge.call("callnode", path=ctrl, method="_open_loadouts", args=[])
+            except BridgeError:
+                return False
+            end = time.time() + 7.0
+            while time.time() < end:
+                time.sleep(0.35)
+                lo = self._pvp_find(bridge, "ui/pvp_loadouts.gd", 4)
+                if lo:
+                    break
+        if not lo:
+            return False
+        presets = self._pvp_prop(bridge, lo, "_presets") or []
+        ready = False
+        for p in presets:
+            if (isinstance(p, dict) and int(p.get("role") or 0) == 1
+                    and len(p.get("skills") or []) == 4 and (p.get("gear") or {})):
+                ready = True
+                break
+        if not ready:
+            try:
+                ready = self._pvp_build_loadout(bridge, lo, presets)
+            except BridgeError:
+                ready = False
+        try:
+            bridge.call("callnode", path=lo, method="request_close", args=[])
+        except BridgeError:
+            pass
+        end = time.time() + 4.0
+        while time.time() < end:
+            time.sleep(0.3)
+            if not self._pvp_find(bridge, "ui/pvp_loadouts.gd", 4):
+                break
+        return ready
+
+    def _pvp_build_loadout(self, bridge: Bridge, lo: str,
+                           presets: list[Any]) -> bool:
+        skills: list[str] = []
+        try:
+            eq = bridge.call("node", path="/root/HeroState",
+                             prop="equipped_skills").get("value") or []
+            skills = [str(s) for s in eq if s]
+            ranks = bridge.call("node", path="/root/HeroState",
+                                prop="skill_upgrade_ranks").get("value") or {}
+            if isinstance(ranks, dict):
+                for sid in ranks:
+                    if len(skills) >= 4:
+                        break
+                    if str(sid) not in skills:
+                        skills.append(str(sid))
+        except BridgeError:
+            return False
+        skills = skills[:4]
+        if len(skills) < 4:
+            return False
+        items = self._pvp_prop(bridge, lo, "_items") or {}
+        if not isinstance(items, dict) or not items:
+            return False
+        idx = 0
+        for i, p in enumerate(presets):
+            if (isinstance(p, dict) and not (p.get("gear") or {})
+                    and not (p.get("skills") or []) and int(p.get("role") or 0) == 0):
+                idx = i
+                break
+        bridge.call("callnode", path=lo, method="_select_loadout", args=[idx])
+        bridge.call("callnode", path=lo, method="_set_tab", args=[False])
+        slot_order = ["weapon", "offhand", "helmet", "chest", "pants", "boots",
+                      "wings", "ring_1", "ring_2", "earring_1", "earring_2",
+                      "mount", "relic"]
+
+        def fits(slot: str, item_slot: str) -> bool:
+            if slot == item_slot:
+                return True
+            if slot.startswith("ring_") and item_slot.startswith("ring_"):
+                return True
+            if slot.startswith("earring_") and item_slot.startswith("earring_"):
+                return True
+            return False
+
+        used: set[str] = set()
+        for slot in slot_order:
+            cands: list[tuple[float, str]] = []
+            for iid, wrap in items.items():
+                if str(iid) in used or not isinstance(wrap, dict):
+                    continue
+                data = wrap.get("data") or {}
+                if not isinstance(data, dict):
+                    continue
+                if not fits(slot, str(data.get("slot") or "")):
+                    continue
+                cands.append((float(data.get("item_level") or 0.0), str(iid)))
+            if not cands:
+                continue
+            cands.sort(key=lambda x: -x[0])
+            iid = cands[0][1]
+            bridge.call("callnode", path=lo, method="_select_slot", args=[slot])
+            bridge.call("callnode", path=lo, method="_equip", args=[iid])
+            used.add(iid)
+            time.sleep(0.15)
+        bridge.call("callnode", path=lo, method="_set_tab", args=[True])
+        drafts = self._pvp_prop(bridge, lo, "_drafts") or {}
+        cur = list(((drafts.get(str(idx)) or {}).get("skills") or []))
+        for sid in skills:
+            if sid in cur:
+                continue
+            bridge.call("callnode", path=lo, method="_toggle_skill", args=[sid])
+            time.sleep(0.15)
+        bridge.call("callnode", path=lo, method="_set_role", args=[1, idx])
+        time.sleep(0.2)
+        bridge.call("callnode", path=lo, method="_save_active", args=[])
+        end = time.time() + 8.0
+        saved = False
+        while time.time() < end:
+            time.sleep(0.5)
+            msg = str(self._pvp_prop(bridge, lo, "_message") or "")
+            presets2 = self._pvp_prop(bridge, lo, "_presets") or []
+            p2 = presets2[idx] if idx < len(presets2) else {}
+            if (isinstance(p2, dict) and int(p2.get("role") or 0) == 1
+                    and len(p2.get("skills") or []) == 4 and (p2.get("gear") or {})):
+                saved = True
+                if ("服务器" in msg) or ("server" in msg.lower()):
+                    break
+        if saved:
+            log_line("PvP 进攻配装已自动建立并保存（史诗以上装备 + 已装备技能）")
+        return saved
+
+    def tick_pvp(self, bridge: Bridge, rules: dict[str, Any],
+                 status: dict[str, Any]) -> None:
+        """每日 PvP 斗兽场：消耗可用入场券挑战 PvP 战力最低的对手，
+        跳过回放直接领取结算。斗兽场界面叠在游戏上，挂机不受影响。"""
+        if not rules.get("auto_pvp", True):
+            return
+        now = time.time()
+        if now < self._pvp_next_at:
+            return
+        if not status.get("loaded"):
+            return
+        ctrl = self._pvp_ctrl_path
+        if ctrl:
+            try:
+                chk = bridge.call("node", path=ctrl, prop="is_open")
+                if not chk.get("ok"):
+                    ctrl = ""
+            except BridgeError:
+                ctrl = ""
+        if not ctrl:
+            ctrl = self._pvp_find(bridge, "ui/pvp_colosseum_controller.gd", 3)
+            self._pvp_ctrl_path = ctrl
+        if not ctrl:
+            self._pvp_next_at = now + 300.0
+            return
+        # 玩家自己打开着斗兽场/正在对决时不抢操作
+        if bool(self._pvp_prop(bridge, ctrl, "is_open")):
+            self._pvp_next_at = now + 120.0
+            return
+        if self._pvp_prop(bridge, ctrl, "duel_screen") not in (None, ""):
+            self._pvp_next_at = now + 120.0
+            return
+        self._pvp_next_at = now + float(rules.get("pvp_interval_seconds", 900))
+        cl = ctrl + "/ColosseumClient"
+        duel_path = ctrl + "/ColosseumDuel"
+        hud = ctrl + "/ColosseumHUD"
+        fights = 0
+        wins = losses = draws = 0
+        opened = False
+        try:
+            try:
+                bridge.call("callnode", path=ctrl, method="open", args=[])
+            except BridgeError:
+                self._pvp_next_at = now + 300.0
+                return
+            opened = True
+            entries: dict[str, Any] = {}
+            end = time.time() + 10.0
+            while time.time() < end:
+                time.sleep(0.4)
+                v = self._pvp_prop(bridge, ctrl, "_entries")
+                if isinstance(v, dict) and "available" in v:
+                    entries = v
+                    break
+            if not entries:
+                try:
+                    bridge.call("callnode", path=cl, method="request_entries", args=[])
+                except BridgeError:
+                    pass
+                end = time.time() + 6.0
+                while time.time() < end:
+                    time.sleep(0.4)
+                    v = self._pvp_prop(bridge, ctrl, "_entries")
+                    if isinstance(v, dict) and "available" in v:
+                        entries = v
+                        break
+            if not entries:
+                return
+            avail0 = int(float(entries.get("available") or 0))
+            if avail0 <= 0:
+                self._pvp_summary = {"entries": 0, "at": time.time()}
+                STATE["pvp"] = self._pvp_summary
+                return
+            if not self._pvp_loadout_ready:
+                if not self._pvp_ensure_loadout(bridge, ctrl):
+                    if time.time() - self._pvp_fail_logged_at > 1800:
+                        self._pvp_fail_logged_at = time.time()
+                        log_line("自动 PvP 暂不可用：没有可用的进攻配装/史诗以上装备")
+                    self._pvp_next_at = time.time() + 300.0
+                    return
+                self._pvp_loadout_ready = True
+            # 请求对手列表（5 名候选中取 PvP 战力最低的）
+            profs = self._pvp_prop(bridge, ctrl, "_rival_profiles") or {}
+            if not isinstance(profs, dict) or not profs:
+                try:
+                    bridge.call("callnode", path=cl, method="request_rivals", args=[True])
+                except BridgeError:
+                    pass
+                end = time.time() + 10.0
+                while time.time() < end:
+                    time.sleep(0.5)
+                    v = self._pvp_prop(bridge, ctrl, "_rival_profiles")
+                    if isinstance(v, dict) and v:
+                        profs = v
+                        break
+                time.sleep(1.5)
+                profs = self._pvp_prop(bridge, ctrl, "_rival_profiles") or profs
+            # 等自己的资料/荣誉币加载完，否则 HUD 初值（-1/0）会把增减算错
+            end = time.time() + 6.0
+            while time.time() < end:
+                ev = self._pvp_prop(bridge, hud, "elo")
+                hv = self._pvp_prop(bridge, hud, "honor_balance")
+                if isinstance(ev, (int, float)) and ev > 0 and hv is not None:
+                    break
+                time.sleep(0.4)
+            start_elo = self._pvp_prop(bridge, hud, "elo")
+            start_honor = self._pvp_prop(bridge, hud, "honor_balance")
+            tried: set[str] = set()
+            while fights < 8:
+                cur_entries = self._pvp_prop(bridge, ctrl, "_entries") or entries
+                avail = int(float(cur_entries.get("available") or 0))
+                if avail <= 0:
+                    break
+                self_id = str(self._pvp_prop(bridge, ctrl, "_self_id") or "")
+                profs = self._pvp_prop(bridge, ctrl, "_rival_profiles") or profs or {}
+                cands: list[tuple[float, str, str]] = []
+                if isinstance(profs, dict):
+                    for k, v in profs.items():
+                        if str(k) == self_id or str(k) in tried or not isinstance(v, dict):
+                            continue
+                        cands.append((float(v.get("pvp_power") or 0.0), str(k),
+                                      str(v.get("name") or "")))
+                if not cands:
+                    try:
+                        bridge.call("callnode", path=cl, method="request_rivals", args=[True])
+                    except BridgeError:
+                        break
+                    time.sleep(2.0)
+                    profs = self._pvp_prop(bridge, ctrl, "_rival_profiles") or {}
+                    for k, v in (profs.items() if isinstance(profs, dict) else []):
+                        if str(k) == self_id or str(k) in tried or not isinstance(v, dict):
+                            continue
+                        cands.append((float(v.get("pvp_power") or 0.0), str(k),
+                                      str(v.get("name") or "")))
+                if not cands:
+                    break
+                cands.sort(key=lambda x: x[0])
+                _, rid, rname = cands[0]
+                tried.add(rid)
+                try:
+                    bridge.call("callnode", path=ctrl, method="_fight", args=[rid])
+                except BridgeError:
+                    break
+                end = time.time() + 12.0
+                ds = False
+                while time.time() < end:
+                    time.sleep(0.45)
+                    v = self._pvp_prop(bridge, ctrl, "duel_screen")
+                    if v not in (None, "") or bridge.call(
+                            "node", path=duel_path).get("ok"):
+                        ds = True
+                        break
+                if not ds:
+                    notice = ""
+                    try:
+                        notice = str(bridge.call(
+                            "callnode", path=hud, method="notice_text",
+                            args=[]).get("result") or "")
+                    except BridgeError:
+                        notice = ""
+                    key = notice or "no_duel"
+                    if key != self._pvp_notice_logged:
+                        self._pvp_notice_logged = key
+                        log_line(f"PvP 对决未开始：{notice or '服务器未返回对决'}")
+                    self._pvp_next_at = time.time() + 180.0
+                    break
+                phase: Any = None
+                end = time.time() + 15.0
+                while time.time() < end:
+                    time.sleep(0.4)
+                    phase = self._pvp_prop(bridge, duel_path, "phase")
+                    if isinstance(phase, (int, float)) and phase >= 2:
+                        break
+                try:
+                    bridge.call("callnode", path=duel_path, method="_finish", args=[True])
+                except BridgeError:
+                    pass
+                end = time.time() + 6.0
+                while time.time() < end:
+                    time.sleep(0.4)
+                    if (self._pvp_prop(bridge, duel_path, "_result_window") is not None
+                            or self._pvp_prop(bridge, duel_path, "phase") == 3):
+                        break
+                outcome = ""
+                try:
+                    txts = bridge.call("texts", path=duel_path).get("texts") or []
+                except BridgeError:
+                    txts = []
+                for t in txts:
+                    if not t.get("visible"):
+                        continue
+                    tx = str(t.get("text") or "").strip()
+                    if tx in ("胜利", "Victory", "Victoria"):
+                        outcome = "win"
+                        break
+                    if tx in ("失败", "Defeat", "Derrota"):
+                        outcome = "loss"
+                        break
+                    if tx in ("平局", "Draw", "Empate"):
+                        outcome = "draw"
+                        break
+                try:
+                    bridge.call("callnode", path=duel_path, method="_claim_result", args=[])
+                except BridgeError:
+                    pass
+                end = time.time() + 6.0
+                while time.time() < end:
+                    time.sleep(0.4)
+                    if self._pvp_prop(bridge, ctrl, "duel_screen") in (None, ""):
+                        break
+                fights += 1
+                if outcome == "win":
+                    wins += 1
+                elif outcome == "loss":
+                    losses += 1
+                elif outcome == "draw":
+                    draws += 1
+                try:
+                    bridge.call("callnode", path=cl, method="request_entries", args=[])
+                except BridgeError:
+                    pass
+                new_avail = avail
+                end = time.time() + 5.0
+                while time.time() < end:
+                    time.sleep(0.4)
+                    e2 = self._pvp_prop(bridge, ctrl, "_entries")
+                    if isinstance(e2, dict) and "available" in e2:
+                        new_avail = int(float(e2.get("available") or 0))
+                        if new_avail < avail or new_avail == 0:
+                            break
+                if new_avail >= avail:
+                    break
+            if fights > 0:
+                try:
+                    e3 = self._pvp_prop(bridge, ctrl, "_entries") or {}
+                    left = int(float(e3.get("available") or 0))
+                except Exception:
+                    left = 0
+                elo = self._pvp_prop(bridge, hud, "elo")
+                honor = self._pvp_prop(bridge, hud, "honor_balance")
+                parts = []
+                if wins:
+                    parts.append(f"{wins} 胜")
+                if losses:
+                    parts.append(f"{losses} 负")
+                if draws:
+                    parts.append(f"{draws} 平")
+                detail = "、".join(parts) if parts else "已结算"
+                extra = ""
+                if isinstance(elo, (int, float)) and elo > 0:
+                    if isinstance(start_elo, (int, float)) and start_elo > 0:
+                        d = int(elo) - int(start_elo)
+                        extra += f"，Elo {int(start_elo)}→{int(elo)}（{d:+d}）"
+                    else:
+                        extra += f"，Elo {int(elo)}"
+                if isinstance(honor, (int, float)):
+                    if isinstance(start_honor, (int, float)) and 0 <= start_honor <= honor:
+                        dh = int(honor) - int(start_honor)
+                        extra += f"，荣誉币 +{dh}（{int(honor)}）"
+                    elif (wins + losses + draws) == fights:
+                        extra += f"，荣誉币 +{fights + 2 * wins}（{int(honor)}）"
+                log_line(f"每日 PvP：完成 {fights} 场（{detail}），剩 {left} 张入场券{extra}")
+                self._pvp_summary = {"entries": left, "fights": fights, "wins": wins,
+                                     "losses": losses, "draws": draws,
+                                     "elo": elo, "honor": honor, "at": time.time()}
+                STATE["pvp"] = self._pvp_summary
+        finally:
+            if opened:
+                try:
+                    bridge.call("callnode", path=ctrl, method="close", args=[])
+                except BridgeError:
+                    pass
 
     def _status_power(self, bridge: Bridge) -> float:
         """游戏当前显示的总战力（与游戏内面板一致）。"""
@@ -6317,6 +6749,7 @@ function buildSwitchCards(){
     ['auto_guild_upgrade','公会能力自动升级','用公会代币自动点满能力升级'],
     ['auto_mail_claim','邮箱定时领取','定期刷新邮箱并领取未领附件'],
     ['auto_claim_achievements','成就称号自动领取','达成条件后自动领取永久叠加的属性加成'],
+    ['auto_pvp','每日 PvP 自动对决','自动消耗入场券挑最弱对手并领取结算'],
     ['auto_museum','自动博物馆点亮','自动捐赠可点亮展品'],
     ['auto_museum_upgrade','博物馆自动强化','花资源强化到门槛再点亮（默认关）'],
     ['respect_loot_filter','遵守游戏筛选','只分解游戏筛选设为分解的物品'],
