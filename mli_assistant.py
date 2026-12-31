@@ -3845,6 +3845,20 @@ class Automation:
         except BridgeError:
             return None
 
+    @staticmethod
+    def _pvp_next_delay(entries: Any) -> float:
+        """按服务器 next_at/server_now 算下张入场券恢复还要多久（秒）。"""
+        try:
+            na = float(entries.get("next_at") or 0)
+            sn = float(entries.get("server_now") or 0)
+            if na > 0 and sn > 0:
+                d = (na - sn) / 1000.0
+                if 0 < d < 86400:
+                    return d + 30.0
+        except Exception:
+            pass
+        return 0.0
+
     def _pvp_ensure_loadout(self, bridge: Bridge, ctrl: str) -> bool:
         """打开一次 PvP 配装窗口检查是否已有进攻配装；没有就让游戏自己的
         配装界面从史诗以上装备和已装备技能里建一套并保存。"""
@@ -4048,6 +4062,9 @@ class Automation:
             if avail0 <= 0:
                 self._pvp_summary = {"entries": 0, "at": time.time()}
                 STATE["pvp"] = self._pvp_summary
+                delay = self._pvp_next_delay(entries)
+                self._pvp_next_at = time.time() + max(
+                    float(rules.get("pvp_interval_seconds", 900)), delay)
                 return
             if not self._pvp_loadout_ready:
                 if not self._pvp_ensure_loadout(bridge, ctrl):
@@ -4213,7 +4230,12 @@ class Automation:
                     e3 = self._pvp_prop(bridge, ctrl, "_entries") or {}
                     left = int(float(e3.get("available") or 0))
                 except Exception:
+                    e3 = {}
                     left = 0
+                if left <= 0:
+                    self._pvp_next_at = time.time() + max(
+                        float(rules.get("pvp_interval_seconds", 900)),
+                        self._pvp_next_delay(e3))
                 elo = self._pvp_prop(bridge, hud, "elo")
                 honor = self._pvp_prop(bridge, hud, "honor_balance")
                 parts = []
