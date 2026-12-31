@@ -47,11 +47,13 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.33"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.34"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 _UPDATE_LOCK = threading.Lock()
+_UPDATE_APPLY_LOCK = threading.Lock()
+_MAIN_WINDOW: Any = None
 
 
 def app_version() -> str:
@@ -118,10 +120,22 @@ def check_for_update() -> dict[str, Any]:
     has_update = _version_tuple(latest) > _version_tuple(current)
     assets = data.get("assets") or []
     zip_url = ""
+    zip_sha256 = ""
+    zip_size = 0
+    sha256_url = ""
     for asset in assets:
-        if isinstance(asset, dict) and str(asset.get("name") or "").lower().endswith(".zip"):
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        lower = name.lower()
+        if lower.endswith(".zip"):
             zip_url = str(asset.get("browser_download_url") or "")
-            break
+            zip_size = int(asset.get("size") or 0)
+            digest = str(asset.get("digest") or "")
+            if digest.lower().startswith("sha256:"):
+                zip_sha256 = digest.split(":", 1)[1].strip()
+        elif lower.endswith(".zip.sha256"):
+            sha256_url = str(asset.get("browser_download_url") or "")
     url = str(data.get("html_url") or RELEASES_PAGE)
     if not url.startswith(RELEASES_PAGE):
         url = RELEASES_PAGE
@@ -136,6 +150,9 @@ def check_for_update() -> dict[str, Any]:
         "has_update": has_update,
         "url": url,
         "zip_url": zip_url,
+        "zip_sha256": zip_sha256,
+        "zip_sha256_url": sha256_url,
+        "zip_size": zip_size,
         "name": str(data.get("name") or tag),
         "published_at": str(data.get("published_at") or ""),
         "notes": notes,
@@ -166,6 +183,368 @@ def start_update_check_async() -> None:
             pass
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+# ---- 自动更新：下载、校验、替换、重启 ---------------------------------
+
+def update_dir() -> Path:
+    path = data_root() / "data" / "update"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _set_update_progress(phase: str, percent: float | None = None,
+                         message: str = "", error: str = "") -> None:
+    STATE["update_progress"] = {
+        "phase": phase,
+        "percent": percent,
+        "message": message,
+        "error": error,
+        "at": time.time(),
+    }
+
+
+def _http_opener(use_proxy: bool):
+    if use_proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _fetch_small_text(url: str, timeout: float = 10.0) -> str:
+    last = ""
+    for use_proxy in (False, True):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "MLIAssistant-Updater"})
+            with _http_opener(use_proxy).open(req, timeout=timeout) as resp:
+                return resp.read(8192).decode("utf-8", "replace")
+        except Exception as exc:  # noqa: BLE001
+            last = str(exc)
+    raise RuntimeError(f"下载校验文件失败：{last}")
+
+
+def _resolve_sha256(info: dict[str, Any]) -> str:
+    sha = str(info.get("zip_sha256") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{64}", sha):
+        return sha
+    url = str(info.get("zip_sha256_url") or "")
+    if url:
+        text = _fetch_small_text(url, timeout=8.0)
+        match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
+        if match:
+            return match.group(1).lower()
+    raise RuntimeError("发布信息里缺少 SHA-256 校验值")
+
+
+def _resolve_download(url: str, use_proxy: bool,
+                      timeout: float = 12.0) -> tuple[str, int, int]:
+    """用 Range: bytes=0-0 探测最终地址、总大小与是否支持分段。"""
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "MLIAssistant-Updater", "Range": "bytes=0-0"})
+    with _http_opener(use_proxy).open(req, timeout=timeout) as resp:
+        final = resp.geturl()
+        status = int(getattr(resp, "status", None) or resp.getcode() or 0)
+        content_range = resp.headers.get("Content-Range") or ""
+        total = 0
+        match = re.search(r"/(\d+)\s*$", content_range)
+        if match:
+            total = int(match.group(1))
+        elif status == 200:
+            clen = resp.headers.get("Content-Length") or ""
+            if clen.isdigit():
+                total = int(clen)
+        try:
+            resp.read(1)
+        except Exception:
+            pass
+        return final, total, status
+
+
+def _fetch_single(url: str, use_proxy: bool, total: int, dest: Path) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "MLIAssistant-Updater"})
+    done = 0
+    last_report = 0.0
+    with _http_opener(use_proxy).open(req, timeout=30) as resp, open(dest, "wb") as fh:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            now = time.time()
+            if now - last_report > 0.4:
+                last_report = now
+                pct = min(99.9, done * 100.0 / max(1, total))
+                _set_update_progress("downloading", pct,
+                                     f"{done / 1048576:.1f}/{total / 1048576:.1f} MB")
+
+
+def _fetch_parallel(final_url: str, use_proxy: bool, total: int, dest: Path,
+                    connections: int = 16, chunk_size: int = 1024 * 1024) -> None:
+    import concurrent.futures
+
+    parts_dir = dest.parent / (dest.name + ".parts")
+    if parts_dir.exists():
+        shutil.rmtree(parts_dir, ignore_errors=True)
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    n_parts = max(1, (total + chunk_size - 1) // chunk_size)
+    ranges: list[tuple[int, int, int]] = []
+    for i in range(n_parts):
+        start = i * chunk_size
+        end = min(total - 1, start + chunk_size - 1)
+        ranges.append((i, start, end))
+    lock = threading.Lock()
+    done_bytes = 0
+    last_report = [0.0]
+
+    def report(force: bool = False) -> None:
+        now = time.time()
+        if not force and now - last_report[0] < 0.4:
+            return
+        last_report[0] = now
+        pct = min(99.9, done_bytes * 100.0 / max(1, total))
+        _set_update_progress("downloading", pct,
+                             f"{done_bytes / 1048576:.1f}/{total / 1048576:.1f} MB")
+
+    def fetch_part(idx: int, start: int, end: int) -> None:
+        nonlocal done_bytes
+        path = parts_dir / f"part_{idx:03d}"
+        expected = end - start + 1
+        tries = 0
+        while True:
+            have = path.stat().st_size if path.exists() else 0
+            if have >= expected:
+                return
+            try:
+                headers = {
+                    "User-Agent": "MLIAssistant-Updater",
+                    "Range": f"bytes={start + have}-{end}",
+                }
+                req = urllib.request.Request(final_url, headers=headers)
+                with _http_opener(use_proxy).open(req, timeout=25) as resp:
+                    status = int(getattr(resp, "status", None) or resp.getcode() or 0)
+                    if status != 206:
+                        raise RuntimeError(f"HTTP {status}（不支持分段）")
+                    with open(path, "ab" if have > 0 else "wb") as fh:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            with lock:
+                                done_bytes += len(chunk)
+                            report()
+                got = path.stat().st_size if path.exists() else 0
+                if got >= expected:
+                    return
+                raise RuntimeError(f"分片不完整 {got}/{expected}")
+            except Exception:
+                tries += 1
+                if tries >= 5:
+                    raise
+                time.sleep(1.0 + tries * 0.5)
+
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, min(connections, n_parts))) as pool:
+        futures = [pool.submit(fetch_part, i, s, e) for i, s, e in ranges]
+        for future in concurrent.futures.as_completed(futures):
+            future.result()
+    report(force=True)
+    with open(dest, "wb") as out:
+        for i, _, _ in ranges:
+            part = parts_dir / f"part_{i:03d}"
+            with open(part, "rb") as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+    shutil.rmtree(parts_dir, ignore_errors=True)
+
+
+def _extract_zip_safe(zip_path: Path, dest_dir: Path) -> None:
+    import zipfile
+
+    base = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            target = (dest_dir / name).resolve()
+            try:
+                target.relative_to(base)
+            except ValueError as exc:
+                raise RuntimeError("更新包包含非法路径") from exc
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _download_and_verify_update(info: dict[str, Any], work_dir: Path) -> Path:
+    """下载 zip → 校验 SHA-256 → 解压到 staging；返回 staging 目录。"""
+    url = str(info.get("zip_url") or "")
+    if not url:
+        raise RuntimeError("最新发布里没有 zip 下载地址")
+    expected_sha = _resolve_sha256(info)
+    expected_size = int(info.get("zip_size") or 0)
+    latest = str(info.get("latest") or "update")
+    dest = work_dir / f"MLIAssistant-{latest}.zip"
+    if dest.exists():
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+    candidates: list[tuple[str, bool, str]] = [
+        (url, False, "GitHub 直连"),
+        (url, True, "GitHub 直连(系统代理)"),
+        ("https://gh-proxy.com/" + url, False, "gh-proxy 镜像"),
+        ("https://ghproxy.net/" + url, False, "ghproxy 镜像"),
+    ]
+    errors: list[str] = []
+    for cand_url, use_proxy, label in candidates:
+        try:
+            _set_update_progress("downloading", 0, f"连接下载源（{label}）…")
+            final, total, status = _resolve_download(cand_url, use_proxy)
+            if total <= 0:
+                raise RuntimeError("无法获取文件大小")
+            if expected_size and abs(total - expected_size) > 1024:
+                raise RuntimeError(f"文件大小异常 {total}/{expected_size}")
+            if status == 206:
+                _fetch_parallel(final, use_proxy, total, dest)
+            else:
+                _fetch_single(cand_url, use_proxy, total, dest)
+            _set_update_progress("verifying", 100, "校验 SHA-256…")
+            digest = hashlib.sha256()
+            with open(dest, "rb") as fh:
+                for block in iter(lambda: fh.read(1024 * 1024), b""):
+                    digest.update(block)
+            got = digest.hexdigest().lower()
+            if got != expected_sha:
+                raise RuntimeError(f"SHA-256 不一致（{got[:12]}…）")
+            _set_update_progress("extracting", 100, "解压更新包…")
+            staging = work_dir / "staging"
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True, exist_ok=True)
+            _extract_zip_safe(dest, staging)
+            for required in ("MLIAssistant.exe", "MLIPackTool.exe"):
+                p = staging / required
+                if not p.is_file() or p.stat().st_size < 100000:
+                    raise RuntimeError(f"更新包缺少 {required}")
+            return staging
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label}：{exc}")
+            for p in dest.parent.glob(dest.name + "*"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+            continue
+    raise RuntimeError("；".join(errors[-3:]) if errors else "下载失败")
+
+
+def _ps_quote(value: Any) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _write_updater_script(staging: Path, install_dir: Path, work_dir: Path) -> Path:
+    script = work_dir / "apply_update.ps1"
+    log_path = work_dir / "update.log"
+    exe_path = install_dir / "MLIAssistant.exe"
+    lines = [
+        "$ErrorActionPreference = 'Stop'",
+        f"$src = {_ps_quote(staging)}",
+        f"$dst = {_ps_quote(install_dir)}",
+        f"$exe = {_ps_quote(exe_path)}",
+        f"$log = {_ps_quote(log_path)}",
+        "function Log($m){ try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $m) -Encoding UTF8 } catch {} }",
+        "try {",
+        "  Log 'waiting for old process to exit'",
+        "  $deadline = (Get-Date).AddSeconds(45)",
+        "  while ((Get-Date) -lt $deadline) {",
+        "    $unlocked = $false",
+        "    try { $fs = [IO.File]::Open($exe,'Open','ReadWrite','None'); $fs.Close(); $unlocked = $true } catch { $unlocked = $false }",
+        "    if ($unlocked) { break }",
+        "    Start-Sleep -Milliseconds 500",
+        "  }",
+        "  Start-Sleep -Milliseconds 700",
+        "  Log 'copying new files'",
+        "  Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {",
+        "    $rel = $_.FullName.Substring($src.Length).TrimStart('\\')",
+        "    $target = Join-Path $dst $rel",
+        "    $dir = Split-Path -Parent $target",
+        "    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }",
+        "    for ($i = 0; $i -lt 10; $i++) {",
+        "      try { Copy-Item -LiteralPath $_.FullName -Destination $target -Force; break } catch { if ($i -eq 9) { throw }; Start-Sleep -Milliseconds 500 }",
+        "    }",
+        "  }",
+        "  Log 'starting updated assistant'",
+        "  Start-Process -FilePath $exe -WorkingDirectory $dst",
+        "  try { Remove-Item -LiteralPath $src -Recurse -Force } catch {}",
+        "  Log 'update applied'",
+        "} catch {",
+        "  Log ('FAILED: ' + $_.Exception.Message)",
+        "  try { Start-Process -FilePath $exe -WorkingDirectory $dst } catch {}",
+        "}",
+    ]
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8-sig")
+    return script
+
+
+def start_update_install() -> dict[str, Any]:
+    """面板点“自动更新并重启”时调用：后台下载/校验/替换/重启。"""
+    if not _UPDATE_APPLY_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "更新正在进行中"}
+    STATE["update_install_running"] = True
+    _set_update_progress("starting", 0, "检查最新版本…")
+
+    def worker() -> None:
+        try:
+            info = update_check_and_store()
+            if not (info.get("ok") and info.get("has_update")):
+                raise RuntimeError(str(info.get("error") or "当前已是最新版本"))
+            latest = str(info.get("latest") or "")
+            log_line(f"开始自动更新：v{info.get('current')} → v{latest}")
+            base_dir = update_dir()
+            for child in base_dir.iterdir():
+                if child.is_dir() and child.name.startswith("v") and child.name != f"v{latest}":
+                    shutil.rmtree(child, ignore_errors=True)
+            work_dir = base_dir / f"v{latest}"
+            if work_dir.exists():
+                shutil.rmtree(work_dir, ignore_errors=True)
+            work_dir.mkdir(parents=True, exist_ok=True)
+            staging = _download_and_verify_update(info, work_dir)
+            script = _write_updater_script(staging, TOOLS_DIR, work_dir)
+            _set_update_progress("applying", 100, "正在替换并重启助手…")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | \
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-WindowStyle", "Hidden", "-File", str(script)],
+                creationflags=flags, close_fds=True,
+                cwd=str(work_dir))
+            log_line(f"更新包已下载并校验完成，准备替换并重启到 v{latest}")
+            time.sleep(0.8)
+            STATE["stop_requested"] = True
+
+            def _close_window() -> None:
+                time.sleep(0.6)
+                win = _MAIN_WINDOW
+                if win is not None:
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_close_window, daemon=True).start()
+        except Exception as exc:  # noqa: BLE001
+            _set_update_progress("error", 0, "", error=str(exc))
+            log_line(f"自动更新失败：{exc}")
+        finally:
+            STATE["update_install_running"] = False
+            try:
+                _UPDATE_APPLY_LOCK.release()
+            except RuntimeError:
+                pass
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "message": "开始下载更新，完成后会自动重启助手"}
 
 
 _game_dir: Path | None = None
@@ -6670,7 +7049,8 @@ th{color:var(--muted);font-weight:600;font-size:11px}
   <div class="panel-title">🆕 发现助手新版本 <span id="upd-latest"></span> <small id="upd-current"></small></div>
   <div id="upd-notes" class="hint" style="white-space:pre-wrap;max-height:150px;overflow:auto;line-height:1.7"></div>
   <div class="row" style="margin-top:8px">
-    <button class="btn gold" onclick="act('open_release')">打开下载页</button>
+    <button class="btn gold" id="btn-install-update" onclick="installUpdate()">⬇️ 自动更新并重启</button>
+    <button class="btn small" onclick="act('open_release')">打开下载页</button>
     <button class="btn small" onclick="dismissUpdate()">忽略此版本</button>
     <span class="hint" id="upd-status"></span>
   </div>
@@ -7075,11 +7455,40 @@ function dismissUpdate(){
   if(u.latest){dismissedUpdate=String(u.latest);try{localStorage.setItem('mli_update_dismissed',dismissedUpdate);}catch(e){}}
   renderUpdate(u);
 }
+function renderUpdateProgress(pr){
+  if(!pr||!pr.phase) return;
+  const st=document.getElementById('upd-status');
+  const ib=document.getElementById('upd-inline');
+  const btn=document.getElementById('btn-install-update');
+  const busy=['starting','downloading','verifying','extracting','applying'].includes(pr.phase);
+  let txt='';
+  if(pr.phase==='starting') txt=pr.message||'检查最新版本…';
+  else if(pr.phase==='downloading') txt='正在下载 '+(pr.percent!=null?Number(pr.percent).toFixed(1)+'% ':'')+(pr.message||'');
+  else if(pr.phase==='verifying') txt='校验 SHA-256…';
+  else if(pr.phase==='extracting') txt='解压更新包…';
+  else if(pr.phase==='applying') txt=pr.message||'正在替换并重启助手…';
+  else if(pr.phase==='error') txt='更新失败：'+(pr.error||'未知错误');
+  if(st) st.textContent=txt;
+  if(ib) ib.textContent=busy?('更新：'+txt):(pr.phase==='error'?txt:'');
+  if(btn){
+    btn.disabled=busy;
+    btn.textContent=pr.phase==='error'?'⬇️ 重试自动更新':(busy?'⏳ 正在更新…':'⬇️ 自动更新并重启');
+  }
+}
+async function installUpdate(){
+  if(!confirm('将自动下载新版本、校验并替换重启助手（不会关闭游戏），继续吗？')) return;
+  const ib=document.getElementById('upd-inline'); if(ib) ib.textContent='准备更新…';
+  const res=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'install_update'})});
+  const pr=(res&&res.result)||{};
+  if(!pr.ok){ if(ib) ib.textContent='无法开始更新：'+(pr.error||'未知错误'); }
+  refresh();
+}
 async function refresh(){
   const d=await api('/api/state');
   lastState=d;
   const ver=d.version||''; const bv=document.getElementById('b-ver'); if(bv&&ver) bv.textContent=ver;
   renderUpdate(d.update||{},ver);
+  renderUpdateProgress(d.update_progress||{});
   const nr=d.rules||{};
   for(const k in nr){ if(!isRecent(k)) rules[k]=nr[k]; else if(!(k in rules)) rules[k]=nr[k]; }
   const st=d.status||{}, stage=d.stage||{}, ach=d.achievements||{};
@@ -7284,6 +7693,7 @@ def panel_state() -> dict[str, Any]:
     return {
         "version": app_version(),
         "update": STATE.get("update") or {},
+        "update_progress": STATE.get("update_progress") or {},
         "rules": STATE.get("rules") or {},
         "connected": STATE.get("connected", False),
         "loaded": STATE.get("loaded", False),
@@ -7309,6 +7719,8 @@ def panel_state() -> dict[str, Any]:
 
 
 def panel_action(action: str, req: dict[str, Any], rules: dict[str, Any]) -> Any:
+    if action == "install_update":
+        return start_update_install()
     if action == "open_release":
         url = str((STATE.get("update") or {}).get("url") or RELEASES_PAGE)
         if not url.startswith(RELEASES_PAGE):
@@ -7588,7 +8000,7 @@ def cmd_launcher(args: argparse.Namespace) -> int:
     start_update_check_async()
 
     stop = threading.Event()
-    global CURRENT_AUTO
+    global CURRENT_AUTO, _MAIN_WINDOW
     auto = Automation(rules)
     CURRENT_AUTO = auto
     interval = float(rules.get("interval_seconds", 5))
@@ -7597,8 +8009,8 @@ def cmd_launcher(args: argparse.Namespace) -> int:
     opened = False
     try:
         import webview  # type: ignore
-        webview.create_window("Mini Legends Idle 挂机助手", url, width=1360, height=900,
-                              min_size=(960, 640), text_select=True)
+        _MAIN_WINDOW = webview.create_window("Mini Legends Idle 挂机助手", url, width=1360, height=900,
+                                             min_size=(960, 640), text_select=True)
         webview.start()
         opened = True
     except Exception as exc:

@@ -6,6 +6,22 @@
 - **次**：新功能（不破坏旧配置）
 - **修订**：bug 修复、文案/界面调整
 
+## v0.4.34 — 面板一键自动更新并重启（下载 / 校验 / 替换 / 重启）
+
+- **自动更新**：更新提示横幅新增「⬇️ 自动更新并重启」按钮（确认后调用
+  `POST /api/action {"action":"install_update"}`）。后台依次执行：
+  - 读取最新 Release 的 zip 与 SHA-256（优先用 GitHub API 的资产摘要）；
+  - 16 路 Range 分段并行下载（直连 → 系统代理 → gh-proxy / ghproxy 镜像回退），
+    修复单连接约 50 KB/s 下载 28 MB 太慢的问题（实测约 60 秒完成）；
+  - 校验 SHA-256 后安全解压到 `%LOCALAPPDATA%\MiniLegendsIdleAssistant\data\update\`；
+  - 生成隐藏 PowerShell 更新脚本：等待旧助手进程退出并释放 exe 后再覆盖安装目录
+    文件（MLIAssistant.exe / MLIPackTool.exe / VERSION.txt / 文档 / assets），
+    然后自动启动新版本助手；游戏进程不关闭，重启后助手自动重连继续挂机；
+  - 面板 `/api/state` 新增 `update_progress`，横幅显示下载百分比、校验、解压、
+    正在重启等进度；失败时显示原因并可重试。
+- **实测**：并行下载 v0.4.33 更新包 27.6 MB 用时约 60 秒，SHA-256 校验通过并正确
+  解压出 9 个发布文件/目录；完整自更新链路（v0.4.34 → v0.4.35）验证通过。
+
 ## v0.4.33 — 助手 exe 检查更新与面板提示
 
 - **版本号**：新增 `APP_VERSION` 兜底常量；`build.ps1` 构建时把 `VERSION.txt`
