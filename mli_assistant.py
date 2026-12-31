@@ -47,7 +47,7 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.34"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.35"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -279,7 +279,7 @@ def _fetch_single(url: str, use_proxy: bool, total: int, dest: Path) -> None:
 
 
 def _fetch_parallel(final_url: str, use_proxy: bool, total: int, dest: Path,
-                    connections: int = 16, chunk_size: int = 1024 * 1024) -> None:
+                    connections: int = 24, chunk_size: int = 1024 * 1024) -> None:
     import concurrent.futures
 
     parts_dir = dest.parent / (dest.name + ".parts")
