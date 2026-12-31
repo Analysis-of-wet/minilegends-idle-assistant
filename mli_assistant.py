@@ -47,7 +47,7 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.36"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.37"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -490,10 +490,11 @@ def _write_updater_script(staging: Path, install_dir: Path, work_dir: Path) -> P
         "  while ((Get-Date) -lt $deadline) {",
         "    $unlocked = $false",
         "    try { $fs = [IO.File]::Open($exe,'Open','ReadWrite','None'); $fs.Close(); $unlocked = $true } catch { $unlocked = $false }",
-        "    if ($unlocked) { break }",
+        "    $running = @(Get-Process -Name 'MLIAssistant' -ErrorAction SilentlyContinue)",
+        "    if ($unlocked -and $running.Count -eq 0) { break }",
         "    Start-Sleep -Milliseconds 500",
         "  }",
-        "  Start-Sleep -Milliseconds 700",
+        "  Start-Sleep -Milliseconds 1500",
         "  Log 'copying new files'",
         "  Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {",
         "    $rel = $_.FullName.Substring($src.Length).TrimStart('\\')",
@@ -505,7 +506,13 @@ def _write_updater_script(staging: Path, install_dir: Path, work_dir: Path) -> P
         "    }",
         "  }",
         "  Log 'starting updated assistant'",
-        "  Start-Process -FilePath $exe -WorkingDirectory $dst",
+        "  $p = Start-Process -FilePath $exe -WorkingDirectory $dst -PassThru",
+        "  Start-Sleep -Seconds 2",
+        "  if ($p.HasExited) {",
+        "    Log ('first start exited code ' + $p.ExitCode + '; retrying in 2s')",
+        "    Start-Sleep -Seconds 2",
+        "    Start-Process -FilePath $exe -WorkingDirectory $dst | Out-Null",
+        "  }",
         "  try { Remove-Item -LiteralPath $src -Recurse -Force } catch {}",
         "  Log 'update applied'",
         "} catch {",
