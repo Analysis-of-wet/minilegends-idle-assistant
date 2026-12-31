@@ -47,7 +47,7 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.35"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.36"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -212,9 +212,15 @@ def _http_opener(use_proxy: bool):
 
 def _fetch_small_text(url: str, timeout: float = 10.0) -> str:
     last = ""
-    for use_proxy in (False, True):
+    candidates = [
+        (url, False),
+        (url, True),
+        ("https://gh-proxy.com/" + url, False),
+        ("https://ghproxy.net/" + url, False),
+    ]
+    for cand_url, use_proxy in candidates:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "MLIAssistant-Updater"})
+            req = urllib.request.Request(cand_url, headers={"User-Agent": "MLIAssistant-Updater"})
             with _http_opener(use_proxy).open(req, timeout=timeout) as resp:
                 return resp.read(8192).decode("utf-8", "replace")
         except Exception as exc:  # noqa: BLE001
@@ -222,16 +228,26 @@ def _fetch_small_text(url: str, timeout: float = 10.0) -> str:
     raise RuntimeError(f"下载校验文件失败：{last}")
 
 
+def _fetch_sha256_asset(info: dict[str, Any]) -> str:
+    """直接下载官方 .sha256 资产（比 API 元数据更新，可避开缓存滞后）。"""
+    url = str(info.get("zip_sha256_url") or "")
+    if not url:
+        return ""
+    try:
+        text = _fetch_small_text(url, timeout=8.0)
+    except RuntimeError:
+        return ""
+    match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
+    return match.group(1).lower() if match else ""
+
+
 def _resolve_sha256(info: dict[str, Any]) -> str:
     sha = str(info.get("zip_sha256") or "").strip().lower()
     if re.fullmatch(r"[0-9a-f]{64}", sha):
         return sha
-    url = str(info.get("zip_sha256_url") or "")
-    if url:
-        text = _fetch_small_text(url, timeout=8.0)
-        match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
-        if match:
-            return match.group(1).lower()
+    asset_sha = _fetch_sha256_asset(info)
+    if asset_sha:
+        return asset_sha
     raise RuntimeError("发布信息里缺少 SHA-256 校验值")
 
 
@@ -392,6 +408,7 @@ def _download_and_verify_update(info: dict[str, Any], work_dir: Path) -> Path:
             pass
     candidates: list[tuple[str, bool, str]] = [
         (url, False, "GitHub 直连"),
+        (url, False, "GitHub 直连重试"),
         (url, True, "GitHub 直连(系统代理)"),
         ("https://gh-proxy.com/" + url, False, "gh-proxy 镜像"),
         ("https://ghproxy.net/" + url, False, "ghproxy 镜像"),
@@ -400,11 +417,12 @@ def _download_and_verify_update(info: dict[str, Any], work_dir: Path) -> Path:
     for cand_url, use_proxy, label in candidates:
         try:
             _set_update_progress("downloading", 0, f"连接下载源（{label}）…")
-            final, total, status = _resolve_download(cand_url, use_proxy)
+            final, total, status = _resolve_download(cand_url, use_proxy, timeout=15.0)
             if total <= 0:
                 raise RuntimeError("无法获取文件大小")
-            if expected_size and abs(total - expected_size) > 1024:
-                raise RuntimeError(f"文件大小异常 {total}/{expected_size}")
+            # 不因 API 元数据里的旧大小直接拒绝：GitHub Actions 可能刚好覆盖了
+            # 同名资产（API 摘要缓存最长 60 秒），最终以 SHA-256 与官方 .sha256
+            # 资产复核为准。
             if status == 206:
                 _fetch_parallel(final, use_proxy, total, dest)
             else:
@@ -416,7 +434,19 @@ def _download_and_verify_update(info: dict[str, Any], work_dir: Path) -> Path:
                     digest.update(block)
             got = digest.hexdigest().lower()
             if got != expected_sha:
-                raise RuntimeError(f"SHA-256 不一致（{got[:12]}…）")
+                # CI/发布流程刚替换资产时 API 摘要可能滞后；用官方 .sha256
+                # 资产或重新拉取一次最新元数据确认。
+                fresh = _fetch_sha256_asset(info)
+                if not (fresh and got == fresh):
+                    try:
+                        refreshed = check_for_update()
+                    except Exception:
+                        refreshed = {}
+                    fresh2 = str(refreshed.get("zip_sha256") or "").lower()
+                    fresh = fresh2 if (refreshed.get("ok") and fresh2 and got == fresh2) else ""
+                if not (fresh and got == fresh):
+                    raise RuntimeError(f"SHA-256 不一致（{got[:12]}…）")
+                expected_sha = fresh
             _set_update_progress("extracting", 100, "解压更新包…")
             staging = work_dir / "staging"
             if staging.exists():

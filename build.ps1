@@ -12,11 +12,11 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File build.ps1
-    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.35
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.4.36
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.35",
+    [string]$Version = "0.4.36",
     [switch]$SkipClean
 )
 
