@@ -47,7 +47,7 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.37"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.38"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -2412,9 +2412,6 @@ def sell_excess_materials(bridge: Bridge, rules: dict[str, Any],
             tpl = str(raw.get("template") or "")
             if not tpl.startswith("upgrade_stone_") or tpl in failed_tpl:
                 continue
-            # Steam 在线库存物品本地商店卖不掉（返回 "This item cannot be sold"），跳过
-            if str(raw.get("economy_origin") or "") == "server_steam":
-                continue
             qty = int(raw.get("quantity") or 1)
             rarity = str(raw.get("rarity") or it.get("rarity") or "Common")
             name = str(it.get("name_cn") or it.get("name") or tpl)
@@ -2539,8 +2536,8 @@ def storage_clean_targets(bridge: Bridge, rarity_cap: str = "Uncommon",
         if kind in NOT_EQUIPMENT_KINDS:
             continue
         iid = str(item.get("id") or "")
-        if not iid or iid.startswith("steam_"):
-            continue                     # Steam 来源物品本地商店卖不掉
+        if not iid:
+            continue
         if exclude and iid in exclude:
             continue
         rank = int(RARITY_ORDER.get(str(item.get("rarity") or ""), 9))
@@ -2555,8 +2552,6 @@ def storage_clean_targets(bridge: Bridge, rarity_cap: str = "Uncommon",
                 continue                 # 强化过的装备不动
             if int(raw.get("stellar_level", 0) or 0) > 0:
                 continue
-            if str(raw.get("economy_origin") or "") == "server_steam":
-                continue
             if bool(raw.get("sealed")) or raw.get("revealed") is False:
                 continue                 # 未鉴定/封印的不动
         out.append(item)
@@ -2567,10 +2562,11 @@ def storage_clean_targets(bridge: Bridge, rarity_cap: str = "Uncommon",
 
 
 def free_bag_slots_by_materials(bridge: Bridge, want_free: int) -> int:
-    """背包满时整组卖掉本地锻造石腾格子（用于清理仓库），返回腾出的格数。
+    """背包满时整组卖掉锻造石腾格子（用于清理仓库），返回腾出的格数。
 
-    只卖本地来源（Steam 来源本地商店卖不掉），优先卖普通锻造石；整组卖
-    （quantity）才能真正释放格子。
+    优先卖普通锻造石；Steam 来源的锻造石同样可以卖给商店（2027-01-02 实测
+    shop_service.sell 返回 Sold，旧逻辑误信“Steam 来源卖不掉”而跳过）。整组
+    卖（quantity）才能真正释放格子；只剩 1 个的堆叠也允许卖掉腾 1 格。
     """
     freed = 0
     for _ in range(max(0, min(want_free, 12))):
@@ -2595,10 +2591,8 @@ def free_bag_slots_by_materials(bridge: Bridge, want_free: int) -> int:
             tpl = str(raw.get("template") or "")
             if not tpl.startswith("upgrade_stone_"):
                 continue
-            if str(raw.get("economy_origin") or "") == "server_steam":
-                continue
             qty = int(float(raw.get("quantity") or 1))
-            if qty < 2:
+            if qty < 1:
                 continue
             rarity = str(raw.get("rarity") or it.get("rarity") or "Common")
             key = (int(RARITY_ORDER.get(rarity, 9)), -qty)
@@ -2617,6 +2611,54 @@ def free_bag_slots_by_materials(bridge: Bridge, want_free: int) -> int:
             break
         freed += 1
         time.sleep(0.45)
+    return freed
+
+
+def free_bag_slots_by_gear(bridge: Bridge, want_free: int) -> int:
+    """没有可卖本地锻造石时，卖背包里低稀有度（≤Uncommon）旧装备腾格子。
+
+    只挑未装备、未锁定、未强化、非博物馆预留、非可交易物品；卖店走直接的
+    shop_service.sell，不操作商店界面。
+    """
+    freed = 0
+    for _ in range(max(0, min(want_free, 6))):
+        try:
+            st = bridge.call("status")
+            free = int(st.get("bag_cap", 50)) - int(st.get("bag_used", 0))
+            if free >= want_free:
+                break
+            inst = bridge.call("node", path="/root/HeroState",
+                               prop="item_instances").get("value") or {}
+            targets = bag_sell_targets(bridge, "Uncommon")
+        except BridgeError:
+            break
+        pick: dict[str, Any] | None = None
+        for it in targets:
+            if it.get("equipped"):
+                continue
+            iid = str(it.get("id") or "")
+            raw = inst.get(iid) if isinstance(inst, dict) else None
+            if not isinstance(raw, dict):
+                continue
+            if bool(raw.get("sealed")) or not bool(raw.get("revealed", True)):
+                continue
+            if int(raw.get("forge_level", 0) or 0) > 0:
+                continue
+            if int(raw.get("stellar_level", 0) or 0) > 0:
+                continue
+            pick = it
+            break
+        if pick is None:
+            break
+        try:
+            res = _sell_at_shop(bridge, "", [int(pick["slot"])])
+        except BridgeError:
+            break
+        got = int(res.get("selected") or 0) if res.get("ok") else 0
+        if got <= 0:
+            break
+        freed += got
+        time.sleep(0.3)
     return freed
 
 
@@ -2898,6 +2940,7 @@ class Automation:
         self._last_target = 0
         self._clean_storage_hold = False
         self._clean_storage_home_at = 0.0
+        self._clean_no_slot_until = 0.0
         self._clean_storage_log = ""
         self._clean_skip: set[str] = set()
         self._salvage_fail_logged = ""
@@ -5698,6 +5741,8 @@ class Automation:
             self._clean_storage_hold = False
             return False
         now = time.time()
+        if now < self._clean_no_slot_until:
+            return False
         if not self._clean_storage_hold and now - self.last_clean_storage < 45:
             return False
         used = int(status.get("bag_used", 0))
@@ -5771,9 +5816,16 @@ class Automation:
             free0 = 0
         want_free = min(8, len(targets))
         if free0 < want_free:
-            got = free_bag_slots_by_materials(bridge, want_free - free0)
+            need = want_free - free0
+            got = free_bag_slots_by_materials(bridge, need)
             if got:
                 log_line(f"自动清理仓库：先整组卖出本地锻造石，背包腾出 {got} 格")
+            if got < need:
+                more = free_bag_slots_by_gear(bridge, need - got)
+                if more:
+                    got += more
+                    log_line(f"自动清理仓库：卖出背包 Uncommon 旧装备，背包腾出 {more} 格")
+            if got:
                 self._refresh_inventories(bridge)
 
         def process_batch(max_items: int) -> int:
@@ -5793,7 +5845,12 @@ class Automation:
                 if free <= 0:
                     got = free_bag_slots_by_materials(bridge, 1)
                     if got <= 0:
-                        log_line("自动清理仓库：背包没有空位且腾不出来，暂时跳过")
+                        got = free_bag_slots_by_gear(bridge, 1)
+                        if got > 0:
+                            log_line("自动清理仓库：卖出背包 Uncommon 旧装备，背包腾出 1 格")
+                    if got <= 0:
+                        log_line("自动清理仓库：背包没有空位且腾不出来，5 分钟后再试")
+                        self._clean_no_slot_until = time.time() + 300.0
                         break
                     free = got
                 n_withdraw = min(free, max_items - sold, 8)
