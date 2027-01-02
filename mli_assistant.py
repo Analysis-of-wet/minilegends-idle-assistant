@@ -47,7 +47,7 @@ PATCH_SCRIPT = TOOLS_DIR / "mli_pck_patch.py"
 PACK_TOOL = TOOLS_DIR / "MLIPackTool.exe"
 
 # ---- 助手自身版本与更新检查 -------------------------------------------
-APP_VERSION = "0.4.38"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
+APP_VERSION = "0.4.39"          # 源码运行时的兜底版本；打包后优先读 VERSION.txt
 GITHUB_REPO = "Analysis-of-wet/minilegends-idle-assistant"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -895,6 +895,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "storage_equip_interval_seconds": 60,  # 扫描仓库装备的间隔
     "auto_guild_claim": True,     # 公会契约完成后自动领取，并自动解 Guild Seal 验证
     "auto_guild_task": True,      # 自动识别“在指定关卡击杀”类公会契约并前往对应关卡完成
+    "auto_guild_reroll_cursed": True,  # 遇到需要诅咒关卡的公会委托时用每日免费次数自动更换
     "auto_museum": False,    # 自动点亮（当前游戏版本服务端未落地，默认关）
     "museum_reserve_orders": 1,   # 没有博物馆捐赠契约时，至少留几个可捐展品不点亮（留给公会契约；0=不留）
     "auto_museum_upgrade": False,  # 自动强化到门槛再点亮（要花钱，默认关）
@@ -2980,6 +2981,8 @@ class Automation:
         self.guild_museum_need = 0
         self._guild_dismantle_logged = ""
         self._guild_dismantle_skip_logged = ""
+        self._cursed_reroll_skip: dict[str, float] = {}
+        self._cursed_reroll_note = ""
         self._claim_pending: dict[str, Any] | None = None
         self._dismantle_pending: dict[str, dict[str, Any]] = {}
         self._guild_sync_hold_until = 0.0
@@ -5318,7 +5321,9 @@ class Automation:
 
     def tick_guild(self, bridge: Bridge, rules: dict[str, Any]) -> None:
         """公会契约自动领取 + 指定关卡任务自动前往 + Guild Seal 验证自动解。"""
-        if not rules.get("auto_guild_claim", True) and not rules.get("auto_guild_task", True):
+        if (not rules.get("auto_guild_claim", True)
+                and not rules.get("auto_guild_task", True)
+                and not rules.get("auto_guild_reroll_cursed", True)):
             return
         now = time.time()
         if now - self.last_guild_check < 15:
@@ -5401,8 +5406,47 @@ class Automation:
                 if completed is None:
                     completed = (uid, mid, progress, target)
                 continue
-            # “击败固定关卡敌人”任务：species_kills/stage_kills + stage_only + stage
             mtype = str(mission.get("type") or "")
+            if rules.get("auto_guild_reroll_cursed", True):
+                title = ""
+                try:
+                    title = str(bridge_service(bridge, "res://hero/guild_catalog.gd",
+                                               "title", [mission], False) or "")
+                except BridgeError:
+                    title = ""
+                if ("cursed" in mtype.lower() or "诅咒" in title
+                        or "cursed" in title.lower()):
+                    if now >= self._cursed_reroll_skip.get(uid, 0.0):
+                        try:
+                            left = bridge_service(bridge, "res://hero/guild_service.gd",
+                                                  "rerolls_left", [], True)
+                        except BridgeError:
+                            left = None
+                        if isinstance(left, (int, float)) and left > 0:
+                            try:
+                                ok = bridge_service(bridge, "res://hero/guild_service.gd",
+                                                    "reroll", [uid], True)
+                            except BridgeError:
+                                ok = None
+                            if ok is True:
+                                self._cursed_reroll_skip[uid] = now + 60.0
+                                log_line(f"公会委托 {mid}（{title or '诅咒关卡任务'}）需要诅咒关卡，"
+                                         f"已用免费次数更换（今日剩余 {max(0, int(left) - 1)} 次）")
+                                self.last_guild_check = 0.0
+                                return
+                            self._cursed_reroll_skip[uid] = now + 300.0
+                            log_line(f"公会委托 {mid}（{title or '诅咒关卡任务'}）免费更换请求未确认，5 分钟后再试")
+                        elif isinstance(left, (int, float)):
+                            day_key = str(gp.get("reroll_day") or "")
+                            if self._cursed_reroll_note != day_key:
+                                self._cursed_reroll_note = day_key
+                                log_line(f"公会委托 {mid}（{title or '诅咒关卡任务'}）需要诅咒关卡（非 VIP 无法完成），"
+                                         "今日免费更换次数已用完，暂不处理")
+                            self._cursed_reroll_skip[uid] = now + 3600.0
+                        else:
+                            self._cursed_reroll_skip[uid] = now + 300.0
+                    continue
+            # “击败固定关卡敌人”任务：species_kills/stage_kills + stage_only + stage
             if (rules.get("auto_guild_task", True) and task_stage == 0
                     and mtype in ("species_kills", "stage_kills")
                     and bool(mission.get("stage_only"))):
@@ -7377,6 +7421,7 @@ function buildSwitchCards(){
     ['auto_sell_excess_materials','出售多余锻造石','背包快满时卖掉超保留量的锻造石'],
     ['auto_guild_claim','公会契约自动领取','完成契约后自动领取并解封印验证'],
     ['auto_guild_task','公会任务自动前往','公会指定关卡击杀任务自动去做'],
+    ['auto_guild_reroll_cursed','公会诅咒任务自动更换','遇到需要诅咒关卡的公会委托时用每日免费次数更换掉'],
     ['auto_guild_upgrade','公会能力自动升级','用公会代币自动点满能力升级'],
     ['auto_mail_claim','邮箱定时领取','定期刷新邮箱并领取未领附件'],
     ['auto_claim_achievements','成就称号自动领取','达成条件后自动领取永久叠加的属性加成'],
